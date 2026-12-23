@@ -1,0 +1,295 @@
+"""飲み比べのルール。Discord には依存しない。"""
+from __future__ import annotations
+
+import random
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+DATA_FILE = Path(__file__).with_name("game_data.yaml")
+_DICE = re.compile(r"(?:(\d+)d(\d+))?(?:(?:^|\+)(\d+))?", re.IGNORECASE)
+
+
+class GameError(Exception):
+    """ルール上できない操作。"""
+
+
+@dataclass(frozen=True)
+class Dice:
+    count: int
+    sides: int
+    bonus: int
+
+    @classmethod
+    def parse(cls, value) -> "Dice":
+        text = str(value).replace(" ", "")
+        m = _DICE.fullmatch(text)
+        if not text or not m or (m[1] and (int(m[1]) < 1 or int(m[2]) < 1)):
+            raise ValueError(f"ダイス式が読めません: {value!r}（例: 1d6+2, 5）")
+        return cls(int(m[1] or 0), int(m[2] or 0), int(m[3] or 0))
+
+    def roll(self, rng) -> int:
+        return sum(rng.randint(1, self.sides) for _ in range(self.count)) + self.bonus
+
+    @property
+    def average(self) -> float:
+        return self.count * (self.sides + 1) / 2 + self.bonus
+
+    def __str__(self) -> str:
+        if not self.count:
+            return str(self.bonus)
+        return f"{self.count}d{self.sides}" + (f"+{self.bonus}" if self.bonus else "")
+
+
+@dataclass(frozen=True)
+class Drink:
+    name: str
+    emoji: str
+    strength: Dice
+    taste: str
+
+
+@dataclass(frozen=True)
+class Settings:
+    show_name: bool = False
+    show_strength: bool = False
+    turn_timeout: float = 600
+    pause: float = 1.5
+    cheat_count: int = 3
+    cheat_bonus: int = 10
+    final_percent: int = 80
+    dilute_percent: int = 50
+    penalty_dice: Dice = Dice(1, 6, 0)
+    aliases: tuple[str, ...] = ()   # グラスに付ける架空の名前
+    final_lines: tuple[str, ...] = ("店の灯りが、静かに落ちた。",)
+
+
+def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    opts = dict(raw.get("settings") or {})
+    for key in ("penalty_dice",):
+        if key in opts:
+            opts[key] = Dice.parse(opts[key])
+    aliases = tuple(dict.fromkeys(str(a) for a in raw["aliases"]))
+    if len(aliases) < 6:
+        raise ValueError("aliases は6つ以上必要です")
+    if raw.get("final_lines"):
+        opts["final_lines"] = tuple(raw["final_lines"])
+    settings = Settings(**opts, aliases=aliases)
+    drinks = [
+        Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"])
+        for d in raw["drinks"]
+    ]
+    if len(drinks) < 3:
+        raise ValueError("お酒は3種類以上必要です")
+    return settings, drinks
+
+
+@dataclass
+class Player:
+    uid: int
+    name: str
+    con: int
+    dex: int = 10
+    int_: int = 10
+    is_cpu: bool = False
+    drunk: int = 0
+    cheats_left: int = 0
+    diluted: bool = False   # 次の1杯を薄めてある
+    pouring: bool = False   # 次の1杯を飲まずに、相手のグラスへ入れる
+    spiked: int = 0         # 相手に入れられ、次の1杯に足される酔い
+
+    @property
+    def limit(self) -> int:
+        return self.con * 5
+
+    @property
+    def busted(self) -> bool:
+        return self.drunk > self.limit
+
+    @property
+    def ratio(self) -> float:
+        return self.drunk / self.limit
+
+
+@dataclass(frozen=True)
+class DrinkResult:
+    player: Player
+    drink: Drink
+    rolled: int     # グラスそのものの酔い
+    spiked: int     # 盛られていたぶん
+    diluted: bool
+    poured: bool    # 飲まずに相手のグラスへ入れた
+    gained: int     # 実際に増えた酔い
+
+
+@dataclass(frozen=True)
+class CheatResult:
+    player: Player
+    kind: str
+    chance: int     # appraise は成功率、dilute と pour は相手に看破される確率
+    roll: int
+    success: bool
+    penalty: int = 0
+    index: int | None = None    # appraise で調べたグラス
+
+
+@dataclass
+class Match:
+    players: tuple[Player, Player]
+    settings: Settings
+    drinks: list[Drink]
+    cheats: bool = False
+    rng: random.Random = field(default_factory=random.SystemRandom)
+    round_no: int = 0
+    first: int = 0                  # この巡の先攻
+    turn: int = 0                   # 0 = 先攻の番、1 = 後攻の番
+    glasses: list[Drink] = field(default_factory=list)
+    labels: list[str] = field(default_factory=list)     # グラスの架空の名前。中身とは無関係
+    taken: dict[int, Player] = field(default_factory=dict)
+    poured: set[int] = field(default_factory=set)       # 飲まれずに相手へ入れられたグラス
+    known: dict[int, set[int]] = field(default_factory=dict)    # uid -> 見抜いたグラス
+    double: bool = False            # 先攻が「2杯飲む」を使った巡
+    winner: Player | None = None
+
+    def __post_init__(self):
+        for p in self.players:
+            p.cheats_left = self.settings.cheat_count if self.cheats else 0
+        self.first = self.rng.randrange(2)
+        self._deal()
+
+    @property
+    def current(self) -> Player:
+        return self.players[(self.first + self.turn) % 2]
+
+    def opponent(self, player: Player) -> Player:
+        return self.players[1] if player is self.players[0] else self.players[0]
+
+    def _deal(self):
+        self.round_no += 1
+        self.turn = 0
+        self.taken, self.poured, self.known, self.double = {}, set(), {}, False
+        self.glasses = self.rng.sample(self.drinks, 3)
+        # 前の巡と同じ名前は続けて出さない
+        self.labels = self.rng.sample([a for a in self.settings.aliases if a not in self.labels], 3)
+
+    def _check_open(self):
+        if self.winner:
+            raise GameError("この勝負はもう終わっています")
+
+    def _add(self, player: Player, amount: int):
+        player.drunk += amount
+        if player.busted:
+            self.winner = self.opponent(player)
+
+    def pick(self, index: int) -> DrinkResult:
+        """いまの番の人がグラスを選んで飲む。勝負が続くなら番が進む。"""
+        self._check_open()
+        if index not in range(3) or index in self.taken:
+            raise GameError("そのグラスは選べません")
+        p, drink = self.current, self.glasses[index]
+        self.taken[index] = p
+        rolled = drink.strength.roll(self.rng)
+        spiked, diluted, poured = p.spiked, p.diluted, p.pouring
+        p.spiked, p.diluted, p.pouring = 0, False, False
+        gained = rolled + spiked
+        if poured:
+            self.opponent(p).spiked += gained
+            self.poured.add(index)
+            gained = 0
+        elif diluted:
+            gained = -(-gained * self.settings.dilute_percent // 100)   # 切り上げ
+        self._add(p, gained)
+        if not self.winner:
+            if self.turn == 0:
+                if not self.double or len(self.taken) == 2:
+                    self.turn = 1
+            else:
+                self.first = 1 - self.first
+                self._deal()
+        return DrinkResult(p, drink, rolled, spiked, diluted, poured, gained)
+
+    def detect_chance(self, player: Player) -> int:
+        """player のイカサマが相手に看破される確率。"""
+        diff = self.opponent(player).int_ - player.dex
+        return max(5, min(95, 50 + diff * 5 - self.settings.cheat_bonus))
+
+    def appraise_chance(self, player: Player) -> int:
+        return max(5, min(95, player.int_ * 5))
+
+    def can_cheat(self, kind: str) -> bool:
+        """いまの番の人が、そのイカサマを使えるか。"""
+        p = self.current
+        if self.winner or p.cheats_left <= 0:
+            return False
+        if kind in ("dilute", "pour"):
+            return not (p.diluted or p.pouring)     # 1杯に仕込めるのはどちらか1つ
+        if kind == "double":
+            return self.turn == 0 and not self.taken and not self.double
+        return kind == "appraise"
+
+    def cheat(self, kind: str, index: int | None = None) -> CheatResult:
+        """イカサマを使う。飲むまでは同じ番のまま続けて使える。
+
+        appraise  グラスを1つ見抜く。INT x 5。失敗しても罰なし
+        dilute    次の1杯を薄める。相手の看破判定あり
+        pour      次の1杯を、飲まずに相手の次の1杯へ入れる。相手の看破判定あり
+        double    先攻だけ。2杯飲み、残った1杯を相手に飲ませる。必ず成功
+        """
+        self._check_open()
+        if not self.can_cheat(kind):
+            raise GameError("いまそのイカサマは使えません")
+        if kind == "appraise" and (index not in range(3) or index in self.taken):
+            raise GameError("そのグラスは見抜けません")
+        p = self.current
+        p.cheats_left -= 1
+        if kind == "double":
+            self.double = True
+            return CheatResult(p, kind, 100, 0, True)
+        roll = self.rng.randint(1, 100)
+        if kind == "appraise":
+            chance = self.appraise_chance(p)
+            if roll <= chance:
+                self.known.setdefault(p.uid, set()).add(index)
+            return CheatResult(p, kind, chance, roll, roll <= chance, index=index)
+        chance = self.detect_chance(p)
+        if roll <= chance:
+            penalty = self.settings.penalty_dice.roll(self.rng)
+            self._add(p, penalty)
+            return CheatResult(p, kind, chance, roll, False, penalty)
+        if kind == "dilute":
+            p.diluted = True
+        else:
+            p.pouring = True
+        return CheatResult(p, kind, chance, roll, True)
+
+    def forfeit(self, player: Player):
+        self._check_open()
+        self.winner = self.opponent(player)
+
+    # --- CPU ---
+    def cpu_pick(self) -> int:
+        """見えている中でいちばん弱い酒を選ぶ。見抜いた酒が平均より強ければ避ける。"""
+        free = [i for i in range(3) if i not in self.taken]
+        known = set(free) if self.settings.show_strength else self.known.get(self.current.uid, set())
+        usual = sum(d.strength.average for d in self.drinks) / len(self.drinks)
+        guess = {i: self.glasses[i].strength.average if i in known else usual for i in free}
+        best = min(guess.values())
+        return self.rng.choice([i for i in free if guess[i] == best])
+
+    def cpu_cheat(self) -> tuple[str, int | None] | None:
+        p, rival = self.current, self.opponent(self.current)
+        if self.can_cheat("double") and rival.ratio >= 0.75 and p.ratio < 0.5:
+            return "double", None
+        if self.can_cheat("dilute") and self.detect_chance(p) <= 50 and self.rng.random() < 0.3:
+            return self.rng.choice(("dilute", "pour")), None
+        if self.can_cheat("appraise") and not self.settings.show_strength and self.rng.random() < 0.2:
+            return "appraise", self.rng.choice([i for i in range(3) if i not in self.taken])
+        return None
+
+
+def make_cpu(uid: int, rng: random.Random) -> Player:
+    d = lambda n: sum(rng.randint(1, 6) for _ in range(n))
+    return Player(uid, "酒場の常連", con=d(2) + 6, dex=d(3), int_=d(2) + 6, is_cpu=True)
