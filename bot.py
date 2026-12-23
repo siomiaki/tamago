@@ -644,6 +644,7 @@ def main():
     token = read_token()
     if not token:
         stop("BOTのトークンがありません。このフォルダに token.txt を作り、トークンだけを1行で書いてください。"
+             "クラウドで動かす場合は、環境変数 NOMIKURABE_TOKEN に設定してください。"
              "取得手順は README.md にあります。")
     lock = socket.socket()          # 二重起動の防止。終了すると自動で外れる
     try:
