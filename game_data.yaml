@@ -10,6 +10,7 @@ settings:
   final_percent: 80       # どちらかの酔いが限界のこの%に達したら「最終局面」になる
   dilute_percent: 50      # 「薄める」に成功した1杯で残る酔い（%、端数は切り上げ）。0 なら酔わない
   penalty_dice: 1d6       # 看破されたときの罰杯
+  penalty_price: 500      # 罰杯1杯の値段（円）
 
 # 飲んだときの演出。openai なら AI が書き、失敗したときは定型文になる。none なら常に定型文。
 # 送るのは酔いの強さと味の特徴だけで、プレイヤー名とお酒の名前は送らない。
@@ -48,6 +49,21 @@ tiers:
     lines:
       - "もはや液体の炎。触れたところから、すべてを焼き尽くしていく。"
       - "味を感じる隙もない。暴力的な酒気が、爆発するように広がった。"
+
+# 勝負の始まりにマスターがかける一言。どれか1つが出る。
+master_lines:
+  - "いらっしゃい。今夜の勝負、グラスの代金はきっちりいただくよ。"
+  - "うちの酒は正直だ。嘘をつくのは、いつだって客のほうでね。"
+  - "倒れるなら、テーブルの内側に頼むよ。床は磨いたばかりなんだ。"
+  - "名札は当てにしないことだ。私が適当に付けたからね。"
+  - "水かい？　あるよ。頼んだ人は見たことがないがね。"
+  - "先に言っておくが、壊したグラスは伝票に載せるからね。"
+  - "昨日の勝者かい？　そこの長椅子でまだ寝ているよ。"
+  - "いい飲みっぷりを期待しているよ。もちろん、払いっぷりもね。"
+  - "イカサマ？　さあ、私はグラスを磨いていて何も見ていないな。"
+  - "静かに飲む客が、いちばん怖い。長年この店をやっていてわかったことさ。"
+  - "今日は珍しい瓶を開けたんだ。どれに注いだかは、忘れてしまったが。"
+  - "無理はしないことだ。……と、毎晩言っているんだがね。"
 
 # 最終局面に入ったときの一文。どれか1つが出る。
 final_lines:
@@ -90,85 +106,206 @@ aliases:
   - 名もなき英雄
 
 # strength は酔い度。"1d6+2" のようなダイス式か、"5" のような固定値で書く。
+# price は値段（円）。伝票のお勘定に使う。
 # taste は味の特徴。AI に渡して描写の材料にする。お酒の名前は書かない。
 drinks:
   - name: 甘酒
     emoji: 🍚
     strength: 1d3
+    price: 350
     taste: 米のやさしい甘み、とろりとした舌ざわり、温かい湯気
   - name: シードル
     emoji: 🍏
     strength: 1d6
+    price: 650
     taste: 果実の甘酸っぱさ、細かい泡、軽い口当たり
   - name: レモンサワー
     emoji: 🍋
     strength: 1d4+2
+    price: 480
     taste: 鋭い柑橘の酸味、強い炭酸、きりっとした後味
   - name: カシスオレンジ
     emoji: 🍊
     strength: 1d6+2
+    price: 550
     taste: 濃い果実の甘み、柑橘のさわやかさ、なめらかな口当たり
   - name: 生ビール
     emoji: 🍺
     strength: 1d6+3
+    price: 600
     taste: 麦の香ばしさ、きめ細かい泡、爽快な苦み
   - name: スパークリングワイン
     emoji: 🥂
     strength: 1d8+3
+    price: 900
     taste: 華やかな果実の香り、繊細な泡、すっきりした酸味
   - name: ハイボール
     emoji: 🥃
     strength: 2d4+3
+    price: 500
     taste: 樽の香り、弾ける炭酸、ドライな後味
   - name: 梅酒ロック
     emoji: 🫒
     strength: 1d10+3
+    price: 580
     taste: とろりとした甘み、果実の酸味、冷えた口当たり
   - name: 赤ワイン
     emoji: 🍷
     strength: 2d6+2
+    price: 800
     taste: 熟した果実の香り、舌に残る渋み、深いコク
   - name: 熱燗
     emoji: 🍶
     strength: 2d6+3
+    price: 650
     taste: ふくらむ米の香り、熱い喉ごし、きれのある旨み
   - name: どぶろく
     emoji: 🥛
     strength: 2d8+2
+    price: 700
     taste: 米粒の残る濁った舌ざわり、甘酸っぱさ、素朴な旨み
   - name: 紹興酒
     emoji: 🏮
     strength: 1d10+6
+    price: 750
     taste: 熟成した香り、カラメルのような甘み、独特の酸味とコク
   - name: 芋焼酎ロック
     emoji: 🍠
     strength: 2d6+5
+    price: 650
     taste: ふかした芋のような甘い香り、力強い辛み、冷たい口当たり
   - name: ロングアイランドアイスティー
     emoji: 🧋
     strength: 3d6+2
+    price: 1100
     taste: お茶のような色と柑橘の甘み、飲みやすさの奥に隠れた強いアルコール
   - name: 店主の気まぐれ
     emoji: ❓
     strength: 1d20+2
+    price: 1000
     taste: 一口ごとに変わる味、何種類も混ざった正体不明の香り
   - name: ウイスキー（ストレート）
     emoji: 🪵
     strength: 2d8+4
+    price: 1300
     taste: 煙と樽の香り、蜜のような甘み、焼けるような長い余韻
   - name: テキーラ
     emoji: 🌵
     strength: 1d20+4
+    price: 900
     taste: 青い草のような香り、鋭い辛み、一気に駆け下りる喉ごし
   - name: 海賊のラム
     emoji: 🏴‍☠️
     strength: 2d10+4
+    price: 1200
     taste: 焦がした砂糖の甘い香り、濃厚なコク、重く熱い余韻
   - name: アブサン
     emoji: 🧚
     strength: 2d12+4
+    price: 1500
     taste: 強い薬草の香り、ひんやりした苦み、しびれるような後味
   - name: スピリタス
     emoji: 🔥
     strength: 3d10+6
+    price: 1800
     taste: ほぼ無味無臭、舌が乾くほどの刺激、火そのもののような熱さ
+  - name: ノンアルコールビール
+    emoji: 🫧
+    strength: 1d2
+    price: 380
+    taste: 麦の香ばしさ、弾ける泡、軽いほろ苦さ
+  - name: カルーアミルク
+    emoji: ☕
+    strength: 1d6+1
+    price: 600
+    taste: 焙煎した豆の香り、乳のまろやかさ、濃い甘み
+  - name: ゆず酒
+    emoji: 🍈
+    strength: 1d6+2
+    price: 600
+    taste: さわやかな柑橘の香り、はちみつのような甘み、軽い酸味
+  - name: マッコリ
+    emoji: 🥣
+    strength: 1d8+2
+    price: 550
+    taste: 白く濁ったなめらかさ、かすかな泡、乳酸のような酸味
+  - name: ホットワイン
+    emoji: 🫖
+    strength: 1d8+2
+    price: 700
+    taste: 温めた果実の香り、肉桂と丁子の香辛料、やわらかな渋み
+  - name: ジントニック
+    emoji: 🧊
+    strength: 1d8+3
+    price: 700
+    taste: 針葉樹のような青い香り、ほろ苦い炭酸、冷たい切れ味
+  - name: モスコミュール
+    emoji: 🫚
+    strength: 1d8+3
+    price: 700
+    taste: 生姜の刺激、柑橘の酸味、強い炭酸
+  - name: サングリア
+    emoji: 🍓
+    strength: 1d10+2
+    price: 700
+    taste: 漬け込んだ果物の甘み、ほのかな渋み、香辛料の香り
+  - name: 白ワイン
+    emoji: 🍇
+    strength: 2d6+1
+    price: 800
+    taste: 白い花と青りんごの香り、澄んだ酸味、軽やかな余韻
+  - name: モヒート
+    emoji: 🌿
+    strength: 1d8+4
+    price: 800
+    taste: たっぷりの薄荷の香り、柑橘の酸味、涼しい喉ごし
+  - name: 黒ビール
+    emoji: 🖤
+    strength: 1d8+4
+    price: 750
+    taste: 焦がした麦の香り、クリームのような泡、深い苦み
+  - name: ソルティドッグ
+    emoji: 🧂
+    strength: 1d8+4
+    price: 750
+    taste: 縁についた塩、柑橘のほろ苦さ、すっきりした後味
+  - name: 麦焼酎の水割り
+    emoji: 🌾
+    strength: 2d4+3
+    price: 500
+    taste: 炒った麦の香ばしさ、まろやかな口当たり、軽い後味
+  - name: 純米大吟醸
+    emoji: 🌸
+    strength: 2d6+3
+    price: 1400
+    taste: 果実のような華やかな香り、澄んだ旨み、絹のような口当たり
+  - name: マティーニ
+    emoji: 🍸
+    strength: 2d8+3
+    price: 1200
+    taste: 香草の鋭い香り、塩気のある実の風味、凍るような辛口
+  - name: バーボンロック
+    emoji: 🤠
+    strength: 2d8+3
+    price: 1000
+    taste: 焦がした樽の甘い香り、とうもろこしの甘み、荒い余韻
+  - name: ブランデー
+    emoji: 🕰️
+    strength: 2d8+4
+    price: 1600
+    taste: 干した果実の濃い香り、丸みのある甘み、ゆっくり広がる熱
+  - name: 泡盛の古酒
+    emoji: 🌺
+    strength: 2d8+4
+    price: 1100
+    taste: 黒糖のような甘い香り、とろみのある口当たり、南国の土の風味
+  - name: グラッパ
+    emoji: 🍂
+    strength: 2d8+5
+    price: 1200
+    taste: 果皮の青い香り、乾いた辛み、鋭く抜ける余韻
+  - name: 白酒
+    emoji: 🐉
+    strength: 3d8+5
+    price: 1500
+    taste: 熟れすぎた果物のような強い香り、突き刺す辛み、燃え広がる熱

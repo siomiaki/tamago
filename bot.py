@@ -2,24 +2,27 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import random
 import secrets
 import socket
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import discord
 from discord import app_commands, ui
 
 import game
+import storage
 from game import Match, Player
 from narrator import Narrator
 
 HERE = Path(__file__).parent
 SHEETS_FILE = HERE / "data" / "sheets.json"
+RECORDS_FILE = HERE / "data" / "records.json"
+JST = timezone(timedelta(hours=9))
 BOOT = secrets.token_hex(4)     # 再起動前に出したボタンを見分ける印
 log = logging.getLogger("nomikurabe")
 
@@ -37,21 +40,16 @@ AMBER, RED, GOLD, GREY = 0xD98E04, 0xC0392B, 0xF1C40F, 0x7F8C8D
 # --- 能力値の記憶（入力欄の初期値に使う） ---
 def load_sheets() -> dict:
     try:
-        return json.loads(SHEETS_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
+        return storage.load(SHEETS_FILE)
+    except OSError:
         log.exception("能力値の記憶を読めませんでした。空として扱います")
         return {}
 
 
 def save_sheet(uid: int, values: dict):
-    sheets = load_sheets()
+    sheets = storage.load(SHEETS_FILE)
     sheets[str(uid)] = {**sheets.get(str(uid), {}), **values}
-    SHEETS_FILE.parent.mkdir(exist_ok=True)
-    tmp = SHEETS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(sheets, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(SHEETS_FILE)
+    storage.save(SHEETS_FILE, sheets)
 
 
 # --- 表示 ---
@@ -145,6 +143,31 @@ class Table:
             if slow:
                 await self.beat()
 
+    def bill(self, p: Player) -> int:
+        """お勘定。取ったグラス（相手に盛ったものも含む）と罰杯の代金。"""
+        cups = sum(r.drink.price for r in self.drinks if r.player is p)
+        return cups + SETTINGS.penalty_price * sum(1 for r in self.cheats if r.player is p and r.penalty)
+
+    def record(self):
+        """戦績を保存する。失敗しても勝負の結果はそのまま表示する。"""
+        m = self.match
+        date = datetime.now(JST).strftime("%m/%d")
+        try:
+            records = storage.load(RECORDS_FILE)
+            for p in m.players:
+                if p.is_cpu:
+                    continue
+                foe = m.opponent(p)
+                cups = [r for r in self.drinks if r.player is p and not r.poured]
+                top = max(cups, key=lambda r: r.gained, default=None)
+                storage.add_result(
+                    records, p.uid, won=p is m.winner, vs_cpu=foe.is_cpu, me=p.name, foe=foe.name,
+                    cups=len(cups), yen=self.bill(p), date=date,
+                    best=(f"{top.drink.emoji} {top.drink.name}", top.gained) if top else None)
+            storage.save(RECORDS_FILE, records)
+        except OSError:
+            log.exception("戦績を保存できませんでした")
+
     def slip(self) -> str:
         """勝負全体をまとめた伝票。"""
         rows = ["\n🧾 **本日の伝票**"]
@@ -162,6 +185,8 @@ class Table:
             penalty = sum(r.penalty for r in tricks)
             if penalty:
                 rows.append(f"・罰杯：+{penalty}")
+            rows.append(f"・お勘定：{self.bill(p):,}円")
+        rows.append(f"💴 **お会計　合計 {sum(map(self.bill, self.match.players)):,}円**")
         return "\n".join(rows)
 
     async def show(self, embed: discord.Embed, view: ui.View | None = None):
@@ -211,6 +236,8 @@ class Table:
                 return await self.finish()
             announce = self.enter_final()
             opened = m.round_no != last_round
+            if last_round == 0:
+                announce = f"🧔 **マスター**「{m.rng.choice(SETTINGS.master_lines)}」\n"
             if opened:
                 last_round = m.round_no
                 await self.open_round(itx, announce)
@@ -336,6 +363,7 @@ class Table:
     async def finish(self, reason: str | None = None):
         m = self.match
         winner, loser = m.winner, m.opponent(m.winner)
+        self.record()
         if reason is None:
             await self.beat(f"\n……{loser.name}の動きが止まった。", color=RED, title="🍻 …………")
             reason = f"💥 **ガシャーン！** {loser.name}は笑顔のままテーブルに沈んだ。"
@@ -533,6 +561,12 @@ class SheetModal(ui.Modal, title="飲み比べ：能力値の入力"):
         log.error("入力の処理中にエラー", exc_info=error)
 
 
+async def start_cpu_match(itx: discord.Interaction, player: Player, cpu: Player, cheats: bool):
+    await itx.response.send_message(
+        f"🍻 **{player.name}** 対 **{cpu.name}**（CPU：CON {cpu.con}・DEX {cpu.dex}・INT {cpu.int_}）　勝負成立！")
+    await start_match(itx, player, cpu, cheats)
+
+
 async def start_match(itx: discord.Interaction, a: Player, b: Player, cheats: bool):
     table = Table(Match((a, b), SETTINGS, DRINKS, cheats))
     await table.advance(itx, last_round=0)
@@ -601,9 +635,7 @@ async def challenge(itx: discord.Interaction, 相手: discord.User | None = None
     async def ready(modal_itx: discord.Interaction, player: Player):
         if vs_cpu:
             cpu = game.make_cpu(bot.user.id, random.SystemRandom())
-            await modal_itx.response.send_message(
-                f"🍻 **{player.name}** 対 **{cpu.name}**（CON {cpu.con}）　勝負成立！")
-            return await start_match(modal_itx, player, cpu, cheats)
+            return await start_cpu_match(modal_itx, player, cpu, cheats)
         view = ChallengeView(player, target, cheats)
         e = discord.Embed(title="📜 飲み比べの挑戦状", color=AMBER, description=(
             f"**{player.name}**（酔い限界 {player.limit}）が飲み比べの相手を求めている！\n\n"
@@ -619,9 +651,62 @@ async def challenge(itx: discord.Interaction, 相手: discord.User | None = None
     await itx.response.send_modal(SheetModal(itx.user, ready))
 
 
+@bot.tree.command(name="cpu戦", description="名前と能力値を決めたCPUと飲み比べる。空欄の能力値はダイスで決まる")
+@app_commands.rename(cpu_name="名前", con="con", dex="dex", int_="int")
+@app_commands.describe(cpu_name="CPUの名前（空欄なら「酒場の常連」）", con="CPUのCON（酔い限界 = CON×5）",
+                       dex="CPUのDEX（薄める・盛るの腕）", int_="CPUのINT（見抜く・看破）",
+                       イカサマ="False にするとイカサマなしの勝負になる")
+@app_commands.guild_only()
+async def cpu_battle(itx: discord.Interaction,
+                     cpu_name: app_commands.Range[str, 1, 20] | None = None,
+                     con: app_commands.Range[int, 1, 99] | None = None,
+                     dex: app_commands.Range[int, 1, 99] | None = None,
+                     int_: app_commands.Range[int, 1, 99] | None = None,
+                     イカサマ: bool = True):
+    name = discord.utils.escape_markdown(" ".join((cpu_name or "").split()))
+    cpu = game.make_cpu(bot.user.id, random.SystemRandom(), name, con, dex, int_)
+
+    async def ready(modal_itx: discord.Interaction, player: Player):
+        await start_cpu_match(modal_itx, player, cpu, イカサマ)
+
+    await itx.response.send_modal(SheetModal(itx.user, ready))
+
+
+def record_embed(name: str, r: dict) -> discord.Embed:
+    e = discord.Embed(title=f"📒 {name} の戦績", color=AMBER)
+    if not r:
+        e.description = "まだ記録がありません。"
+        return e
+    for key, label in (("pvp", "👥 対人戦"), ("cpu", "🤖 CPU戦")):
+        win, lose = r.get(key, [0, 0])
+        rate = f"（勝率 {win * 100 // (win + lose)}%）" if win + lose else ""
+        e.add_field(name=label, value=f"**{win}勝 {lose}敗**{rate}")
+    best = f"\nいちばん効いた酒：{r['best'][0]} +{r['best'][1]}" if r.get("best") else ""
+    e.add_field(name="🍶 通算", inline=False,
+                value=f"{r['cups']:,}杯　飲み代 {r['yen']:,}円{best}")
+    e.add_field(name="🕘 最近の勝負", inline=False, value="\n".join(
+        f"{x['date']}　{'⭕' if x['won'] else '❌'}　{x['me']} 対 {x['foe']}{'（CPU）' if x['cpu'] else ''}"
+        for x in r["recent"]))
+    return e
+
+
+@bot.tree.command(name="戦績", description="飲み比べの戦績を見る")
+@app_commands.describe(相手="見たい人。空欄なら自分")
+@app_commands.guild_only()
+async def show_record(itx: discord.Interaction, 相手: discord.User | None = None):
+    user = 相手 or itx.user
+    try:
+        r = storage.load(RECORDS_FILE).get(str(user.id), {})
+    except OSError:
+        log.exception("戦績を読めませんでした")
+        return await itx.response.send_message("戦績を読み込めませんでした。", ephemeral=True)
+    await itx.response.send_message(embed=record_embed(discord.utils.escape_markdown(user.display_name), r))
+
+
 @bot.tree.command(name="お酒リスト", description="飲み比べに出てくるお酒の一覧")
 async def drink_list(itx: discord.Interaction):
-    rows = [f"{d.emoji} **{d.name}**　`{strength_text(d)}`" for d in DRINKS]
+    rows = [f"{d.emoji} **{d.name}**　`{strength_text(d)}`　{d.price:,}円"
+            for d in sorted(DRINKS, key=lambda d: d.strength.average)]
     await itx.response.send_message(ephemeral=True, embed=discord.Embed(
         title="🍾 お酒リスト", description="\n".join(rows)[:4000], color=AMBER))
 

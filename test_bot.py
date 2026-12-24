@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import bot
 import game
+import storage
 from game import Dice, GameError, Match, Player
 from narrator import Narrator
 
@@ -27,7 +28,8 @@ class RuleTest(unittest.TestCase):
                 Dice.parse(bad)
 
     def test_drinks(self):
-        self.assertEqual(len({d.name for d in bot.DRINKS}), 20)
+        self.assertEqual(len({d.name for d in bot.DRINKS}), 40)
+        self.assertTrue(all(d.price > 0 for d in bot.DRINKS))
         n = Narrator.load()
         for text in [d.taste for d in bot.DRINKS] + list(bot.SETTINGS.aliases) + [x for t in n.tiers for x in t["lines"]]:
             self.assertEqual(n.clean(text), text)       # 種類の名前や台詞が混ざっていない
@@ -152,6 +154,11 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         p.start()
         self.addCleanup(p.stop)
         bot.NARRATOR.enabled = False    # テストでは通信しない
+        folder = tempfile.TemporaryDirectory()      # 本物の戦績に書き込まない
+        self.addCleanup(folder.cleanup)
+        p = patch("bot.RECORDS_FILE", Path(folder.name) / "data" / "records.json")
+        p.start()
+        self.addCleanup(p.stop)
 
     async def play(self, seed, cpu, cheats):
         rng, s = random.Random(seed), Screen()
@@ -303,6 +310,53 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("最終局面", s.embed.title)
             self.assertNotIn("限界まであと", s.embed.description)   # 次の巡では繰り返さない
 
+    async def test_records(self):
+        for seed in range(6):
+            await self.play(seed, cpu=seed % 2 == 0, cheats=True)
+        records = storage.load(bot.RECORDS_FILE)
+        self.assertEqual(set(records), {"1", "2"})      # CPU の戦績は残さない
+        one, two = records["1"], records["2"]
+        self.assertEqual((sum(one["cpu"]), sum(one["pvp"]), sum(two["pvp"])), (3, 3, 3))
+        self.assertEqual(one["pvp"], two["pvp"][::-1])
+        self.assertEqual(len(one["recent"]), 5)
+        self.assertGreater(one["yen"], 0)
+        e = bot.record_embed("A", one)
+        self.assertIn(f"{one['yen']:,}円", str(e.to_dict()))
+        self.assertIn("まだ記録がありません", bot.record_embed("B", {}).description)
+        bot.RECORDS_FILE.write_text("{こわれた", encoding="utf-8")
+        self.assertEqual(storage.load(bot.RECORDS_FILE), {})
+        self.assertEqual(len(list(bot.RECORDS_FILE.parent.glob("records.broken-*"))), 1)
+
+    async def test_master_and_bill(self):
+        s, m = Screen(), match(con=(99, 99), cheats=True)
+        t = bot.Table(m)
+        await t.advance(s.itx(1), 0)
+        self.assertIn("マスター", s.embed.description)
+        p, glass = m.current, m.glasses[0]
+        with patch.object(Match, "detect_chance", return_value=100):
+            await button(s, "薄める").callback(s.itx(p.uid))
+        with patch.object(Match, "detect_chance", return_value=0):
+            await button(s, "盛る").callback(s.itx(p.uid))
+        await s.view.children[0].callback(s.itx(p.uid))
+        self.assertEqual(t.bill(p), glass.price + bot.SETTINGS.penalty_price)   # 盛った酒も代金は払う
+        self.assertIn(f"{t.bill(p):,}円", t.slip())
+        await s.view.children[1].callback(s.itx(m.current.uid))
+        self.assertNotIn("マスター", s.embed.description)       # 2巡目には出ない
+
+    async def test_cpu_battle(self):
+        cpu = game.make_cpu(9, random.Random(1), "店長", 18, 15, 17)
+        self.assertEqual((cpu.name, cpu.con, cpu.dex, cpu.int_, cpu.is_cpu), ("店長", 18, 15, 17, True))
+        half = game.make_cpu(9, random.Random(1), "", 18)
+        self.assertEqual((half.name, half.con), ("酒場の常連", 18))
+        self.assertTrue(3 <= half.dex <= 18 and 8 <= half.int_ <= 18)
+        with patch.object(bot.Bot, "user", NS(id=9)), patch("bot.start_cpu_match", AsyncMock()) as start, \
+                patch("bot.load_sheets", return_value={}):
+            itx = NS(user=NS(id=1, display_name="A"), response=AsyncMock())
+            await bot.cpu_battle.callback(itx, cpu_name=" 店 *長* ", con=18, dex=15, int_=17)
+            await itx.response.send_modal.await_args.args[0].done(itx, Player(1, "A", 10))
+        cpu, cheats = start.await_args.args[2:]
+        self.assertEqual((cpu.name, cpu.con, cpu.dex, cpu.int_, cheats), ("店 \\*長\\*", 18, 15, 17, True))
+
     async def test_narrator(self):
         n = Narrator.load()
         self.assertEqual([n.tier(x) for x in (1, 4, 5, 13, 19, 20, 99)], [0, 0, 1, 2, 3, 4, 4])
@@ -361,7 +415,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_commands_are_valid(self):
         names = {c.name for c in bot.bot.tree.get_commands()}
-        self.assertEqual(names, {"飲み比べ", "お酒リスト"})
+        self.assertEqual(names, {"飲み比べ", "cpu戦", "戦績", "お酒リスト"})
         for c in bot.bot.tree.get_commands():
             c.to_dict(bot.bot.tree)
 

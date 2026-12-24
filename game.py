@@ -49,6 +49,7 @@ class Drink:
     emoji: str
     strength: Dice
     taste: str
+    price: int = 0
 
 
 @dataclass(frozen=True)
@@ -62,8 +63,10 @@ class Settings:
     final_percent: int = 80
     dilute_percent: int = 50
     penalty_dice: Dice = Dice(1, 6, 0)
+    penalty_price: int = 500
     aliases: tuple[str, ...] = ()   # グラスに付ける架空の名前
     final_lines: tuple[str, ...] = ("店の灯りが、静かに落ちた。",)
+    master_lines: tuple[str, ...] = ("いらっしゃい。",)
 
 
 def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
@@ -75,11 +78,12 @@ def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
     aliases = tuple(dict.fromkeys(str(a) for a in raw["aliases"]))
     if len(aliases) < 6:
         raise ValueError("aliases は6つ以上必要です")
-    if raw.get("final_lines"):
-        opts["final_lines"] = tuple(raw["final_lines"])
+    for key in ("final_lines", "master_lines"):
+        if raw.get(key):
+            opts[key] = tuple(raw[key])
     settings = Settings(**opts, aliases=aliases)
     drinks = [
-        Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"])
+        Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"], int(d.get("price", 0)))
         for d in raw["drinks"]
     ]
     if len(drinks) < 3:
@@ -290,6 +294,9 @@ class Match:
         return None
 
 
-def make_cpu(uid: int, rng: random.Random) -> Player:
+def make_cpu(uid: int, rng: random.Random, name: str | None = None, con: int | None = None,
+             dex: int | None = None, int_: int | None = None) -> Player:
+    """CPU の相手を作る。指定のない能力値はダイスで決める。"""
     d = lambda n: sum(rng.randint(1, 6) for _ in range(n))
-    return Player(uid, "酒場の常連", con=d(2) + 6, dex=d(3), int_=d(2) + 6, is_cpu=True)
+    return Player(uid, name or "酒場の常連", con=con or d(2) + 6, dex=dex or d(3),
+                  int_=int_ or d(2) + 6, is_cpu=True)

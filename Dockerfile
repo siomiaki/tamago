@@ -4,5 +4,5 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py game.py narrator.py game_data.yaml ./
+COPY bot.py game.py narrator.py storage.py game_data.yaml ./
 CMD ["python", "bot.py"]
