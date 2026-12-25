@@ -278,7 +278,7 @@ class Table:
         p.drunk, m.round_no = drunk_before, round_no
         writing = None
         if not r.poured:    # 手を伸ばす演出のあいだに文章を作らせて、待ち時間を減らす
-            writing = asyncio.create_task(NARRATOR.drink(r.gained, r.drink.taste))
+            writing = asyncio.create_task(NARRATOR.drink(r.gained, r.drink))
         try:
             await self.beat(f"**{p.name}** は {NUMBERS[index]} {glass_text(r.drink, labels[index])} に手を伸ばした……")
             if writing:

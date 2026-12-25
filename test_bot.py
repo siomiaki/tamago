@@ -31,8 +31,21 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(len({d.name for d in bot.DRINKS}), 40)
         self.assertTrue(all(d.price > 0 for d in bot.DRINKS))
         n = Narrator.load()
-        for text in [d.taste for d in bot.DRINKS] + list(bot.SETTINGS.aliases) + [x for t in n.tiers for x in t["lines"]]:
+        for text in [d.taste for d in bot.DRINKS] + [x for d in bot.DRINKS for x in d.lines] + list(bot.SETTINGS.aliases) + [x for t in n.tiers for x in t["lines"]]:
             self.assertEqual(n.clean(text), text)       # 種類の名前や台詞が混ざっていない
+
+    def test_lines_vary(self):
+        n = Narrator.load()
+        self.assertFalse(n.enabled)         # 最初の設定では通信しない
+        self.assertEqual(len({x for d in bot.DRINKS for x in d.lines}), 120)
+        n._request = AsyncMock()
+        for d in bot.DRINKS:
+            for gained in (1, 6, 10, 16, 30):
+                texts = [asyncio.run(n.drink(gained, d)) for _ in range(12)]
+                self.assertGreaterEqual(len(set(texts)), 3)
+                self.assertTrue(all(a != b for a, b in zip(texts, texts[1:])))
+                self.assertLessEqual(max(map(len, texts)), 90)
+        n._request.assert_not_awaited()
 
     def test_turn_order_alternates(self):
         m = match(con=(99, 99))
@@ -373,13 +386,14 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_narrator(self):
         n = Narrator.load()
+        n.enabled, d = True, bot.DRINKS[0]
         self.assertEqual([n.tier(x) for x in (1, 4, 5, 13, 19, 20, 99)], [0, 0, 1, 2, 3, 4, 4])
         good = "焼けつく熱が喉を駆け下りる。"
         for raw in (good, "", "これはワインの香りだ。", "「うまい」と声が出る。", "あ" * 200, RuntimeError("x")):
             n._request = AsyncMock(side_effect=raw) if isinstance(raw, Exception) \
                 else AsyncMock(return_value=raw)
-            text = await n.drink(10, "樽の香り")
-            self.assertIn(text, [good] if raw == good else n.tiers[2]["lines"])
+            text = await n.drink(10, d)
+            self.assertIn(text, [good] if raw == good else [a + b for a in d.lines for b in n.tiers[2]["lines"]])
 
     async def test_give_up_and_timeout(self):
         s, m = Screen(), match()

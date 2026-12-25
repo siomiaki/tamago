@@ -1,6 +1,6 @@
-"""飲んだときの演出。OpenAI に書かせ、失敗したら game_data.yaml の定型文を使う。
+"""飲んだときの演出。game_data.yaml の「お酒ごとの味の文」と「強さごとの締めの文」をつなげる。
 
-OpenAI に送るのは「酔いの強さ」と「味の特徴」だけ。プレイヤー名とお酒の名前は送らない。
+設定で OpenAI に書かせることもできる（失敗したら用意した文を使う）。送るのは「酔いの強さ」と「味の特徴」だけ。プレイヤー名とお酒の名前は送らない。
 """
 from __future__ import annotations
 
@@ -53,6 +53,7 @@ class Narrator:
         self.tiers, self.drink_names = tiers, drink_names
         self.rng = rng or random.SystemRandom()
         self.recent = collections.deque(maxlen=4)
+        self.last: dict = {}    # 直前に使った文。同じ文を続けて出さない
 
     @classmethod
     def load(cls, path: Path = game.DATA_FILE) -> "Narrator":
@@ -65,20 +66,26 @@ class Narrator:
                 return i
         return len(self.tiers) - 1
 
-    async def drink(self, gained: int, taste: str) -> str:
+    async def drink(self, gained: int, drink: game.Drink) -> str:
         """お酒の描写を返す。必ず何かの文を返し、例外は出さない。"""
         rank, text = self.tier(gained), None
         if self.enabled:
             try:
-                raw = await self._request(self._prompt(rank, taste))
+                raw = await self._request(self._prompt(rank, drink.taste))
                 text = self.clean(raw)
                 if text is None:
-                    log.warning("演出の出力を使えなかったので定型文にします: %r", raw[:80])
+                    log.warning("演出の出力を使えなかったので用意した文にします: %r", raw[:80])
             except Exception as err:    # 演出の失敗で勝負を止めない
-                log.warning("演出を作れなかったので定型文にします: %s: %s", type(err).__name__, err)
+                log.warning("演出を作れなかったので用意した文にします: %s: %s", type(err).__name__, err)
         if text is None:
-            return self.rng.choice(self.tiers[rank]["lines"])
+            return self._pick(drink.name, drink.lines) + self._pick(rank, self.tiers[rank]["lines"])
         self.recent.append(text)
+        return text
+
+    def _pick(self, key, lines) -> str:
+        """前回と違う文を選ぶ。"""
+        text = self.rng.choice([x for x in lines if x != self.last.get(key)] or lines)
+        self.last[key] = text
         return text
 
     def _prompt(self, rank: int, taste: str) -> str:

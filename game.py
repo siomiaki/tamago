@@ -50,6 +50,7 @@ class Drink:
     strength: Dice
     taste: str
     price: int = 0
+    lines: tuple[str, ...] = ()     # 飲んだときの味の文
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,8 @@ def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
             opts[key] = tuple(raw[key])
     settings = Settings(**opts, aliases=aliases)
     drinks = [
-        Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"], int(d.get("price", 0)))
+        Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"], int(d.get("price", 0)),
+              tuple(d["lines"]))
         for d in raw["drinks"]
     ]
     if len(drinks) < 3:
