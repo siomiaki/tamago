@@ -127,14 +127,13 @@ class Table:
 
     async def reveal(self, glasses: list[game.Drink], labels: list[str], taken: dict[int, Player],
                      poured: set[int], slow: bool = True):
-        """伏せていた3杯の正体を、弱い酒から順に1杯ずつ公開する。"""
+        """伏せていた3杯の正体を、並んでいた順に1杯ずつ公開する。"""
         if SETTINGS.show_name and SETTINGS.show_strength:
             return
         self.log.append("\n🔍 **種明かし**")
         if slow:
             await self.beat(wait=0.7)
-        for i in sorted(range(3), key=lambda i: glasses[i].strength.average):
-            d = glasses[i]
+        for i, d in enumerate(glasses):
             who = "誰も飲まなかった"
             if i in taken:
                 who = f"{taken[i].name}が" + ("相手に盛った" if i in poured else "飲んだ")
@@ -642,7 +641,7 @@ async def challenge(itx: discord.Interaction, 相手: discord.User | None = None
             "・並んだ3つのグラスから、交互に1つ選んで飲む\n"
             "・先攻と後攻は1巡ごとに交代\n"
             "・酔いが自分の限界（CON×5）を超えたら負け\n"
-            f"・イカサマ：**{f'あり（1人{SETTINGS.cheat_count}回まで）' if cheats else 'なし'}**"))
+            f"・イカサマ：**{f'あり（1人{SETTINGS.cheat_count}回まで。2杯飲むは数えない）' if cheats else 'なし'}**"))
         view.message_edit = modal_itx.edit_original_response
         await modal_itx.response.send_message(
             content=f"<@{target.id}>" if target else None, embed=e, view=view,
@@ -684,9 +683,12 @@ def record_embed(name: str, r: dict) -> discord.Embed:
     best = f"\nいちばん効いた酒：{r['best'][0]} +{r['best'][1]}" if r.get("best") else ""
     e.add_field(name="🍶 通算", inline=False,
                 value=f"{r['cups']:,}杯　飲み代 {r['yen']:,}円{best}")
-    e.add_field(name="🕘 最近の勝負", inline=False, value="\n".join(
-        f"{x['date']}　{'⭕' if x['won'] else '❌'}　{x['me']} 対 {x['foe']}{'（CPU）' if x['cpu'] else ''}"
-        for x in r["recent"]))
+    rows = [f"{x['date']}　{'⭕' if x['won'] else '❌'}　{x['me']} 対 {x['foe']}{'（CPU）' if x['cpu'] else ''}"
+            for x in r["recent"]]
+    size = len(rows) if len("\n".join(rows)) <= 1024 else 5     # Discord の1欄の上限を超えるなら分ける
+    for i in range(0, len(rows), size):
+        e.add_field(name="\u200b" if i else f"🕘 過去{storage.RECENT}戦", inline=False,
+                    value="\n".join(rows[i:i + size]))
     return e
 
 

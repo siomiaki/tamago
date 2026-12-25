@@ -5,7 +5,7 @@ settings:
   show_strength: false    # 選ぶ前に酔い度を見せるか。false なら種明かしのときにわかる
   turn_timeout: 600       # 1手の制限時間（秒、最大 840）。過ぎると流局
   pause: 1.5              # 演出の間（秒）
-  cheat_count: 3          # 1つの勝負で、1人がイカサマを試せる回数
+  cheat_count: 3          # 1つの勝負で、1人がイカサマを試せる回数（「2杯飲む」は数えない）
   cheat_bonus: 10         # 看破される確率 = 50 + (相手のINT - 自分のDEX) x 5 - この値
   final_percent: 80       # どちらかの酔いが限界のこの%に達したら「最終局面」になる
   dilute_percent: 50      # 「薄める」に成功した1杯で残る酔い（%、端数は切り上げ）。0 なら酔わない

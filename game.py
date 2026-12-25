@@ -226,12 +226,14 @@ class Match:
     def can_cheat(self, kind: str) -> bool:
         """いまの番の人が、そのイカサマを使えるか。"""
         p = self.current
-        if self.winner or p.cheats_left <= 0:
+        if self.winner or not self.cheats:
+            return False
+        if kind == "double":        # 回数に数えないので、残り0回でも使える
+            return self.turn == 0 and not self.taken and not self.double
+        if p.cheats_left <= 0:
             return False
         if kind in ("dilute", "pour"):
             return not (p.diluted or p.pouring)     # 1杯に仕込めるのはどちらか1つ
-        if kind == "double":
-            return self.turn == 0 and not self.taken and not self.double
         return kind == "appraise"
 
     def cheat(self, kind: str, index: int | None = None) -> CheatResult:
@@ -240,7 +242,7 @@ class Match:
         appraise  グラスを1つ見抜く。INT x 5。失敗しても罰なし
         dilute    次の1杯を薄める。相手の看破判定あり
         pour      次の1杯を、飲まずに相手の次の1杯へ入れる。相手の看破判定あり
-        double    先攻だけ。2杯飲み、残った1杯を相手に飲ませる。必ず成功
+        double    先攻だけ。2杯飲み、残った1杯を相手に飲ませる。必ず成功し、回数に数えない
         """
         self._check_open()
         if not self.can_cheat(kind):
@@ -248,10 +250,10 @@ class Match:
         if kind == "appraise" and (index not in range(3) or index in self.taken):
             raise GameError("そのグラスは見抜けません")
         p = self.current
-        p.cheats_left -= 1
         if kind == "double":
             self.double = True
             return CheatResult(p, kind, 100, 0, True)
+        p.cheats_left -= 1
         roll = self.rng.randint(1, 100)
         if kind == "appraise":
             chance = self.appraise_chance(p)

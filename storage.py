@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 log = logging.getLogger("nomikurabe")
-RECENT = 5      # 覚えておく直近の勝負の数
+RECENT = 10     # 覚えておく直近の勝負の数
 
 
 def load(path: Path) -> dict:

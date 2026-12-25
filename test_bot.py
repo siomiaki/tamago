@@ -106,7 +106,13 @@ class RuleTest(unittest.TestCase):
     def test_double(self):
         m = match(con=(99, 99), cheats=True)
         p, q = m.current, m.opponent(m.current)
-        m.cheat("double")
+        self.assertFalse(match().can_cheat("double"))       # イカサマなしの勝負では使えない
+        p.cheats_left = 0
+        self.assertFalse(m.can_cheat("appraise"))
+        m.cheat("double")                           # 使い切っていても使え、回数は減らない
+        self.assertEqual(p.cheats_left, 0)
+        with self.assertRaises(GameError):          # 同じ巡に重ねては使えない
+            m.cheat("double")
         m.pick(0)
         self.assertIs(m.current, p)
         m.pick(2)
@@ -233,7 +239,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown[:4], [0, 1, 2, 3])       # 1杯ずつ公開される
         reveal = next(text for text in seen if "誰も飲まなかった" in text and shown
                       and all(d.name in text for d in glasses))
-        self.assertTrue(all(d.name in reveal for d in glasses))
+        places = [reveal.index(f"**{d.name}**") for d in glasses]
+        self.assertEqual(places, sorted(places))        # 並んでいた順に公開される
         self.assertIn("誰も飲まなかった", reveal)
 
     async def test_penalty_shown_after_detection(self):
@@ -273,6 +280,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         first = m.current.uid
         for label in ("2杯飲む", "①", "③"):
             await button(s, label).callback(s.itx(first))
+            if label == "2杯飲む":
+                self.assertIn("残り3回", s.embed.description)
         self.assertNotEqual(m.current.uid, first)
         glasses = [c for c in s.view.children if c.label[0] in "①②③" and "見抜く" not in c.label]
         self.assertEqual([c.disabled for c in glasses], [True, False, True])
@@ -311,14 +320,19 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("限界まであと", s.embed.description)   # 次の巡では繰り返さない
 
     async def test_records(self):
-        for seed in range(6):
+        for seed in range(24):
             await self.play(seed, cpu=seed % 2 == 0, cheats=True)
         records = storage.load(bot.RECORDS_FILE)
         self.assertEqual(set(records), {"1", "2"})      # CPU の戦績は残さない
         one, two = records["1"], records["2"]
-        self.assertEqual((sum(one["cpu"]), sum(one["pvp"]), sum(two["pvp"])), (3, 3, 3))
+        self.assertEqual((sum(one["cpu"]), sum(one["pvp"]), sum(two["pvp"])), (12, 12, 12))
         self.assertEqual(one["pvp"], two["pvp"][::-1])
-        self.assertEqual(len(one["recent"]), 5)
+        self.assertEqual(len(one["recent"]), 10)
+        long = {**one, "recent": [{**x, "me": "\\*" * 20, "foe": "\\*" * 20, "cpu": True} for x in one["recent"]]}
+        for r in (one, long):       # 名前が長くても10戦ぶんが欄の上限に収まる
+            fields = [f.value for f in bot.record_embed("A", r).fields]
+            self.assertLessEqual(max(map(len, fields)), 1024)
+            self.assertEqual(sum(v.count(" 対 ") for v in fields), 10)
         self.assertGreater(one["yen"], 0)
         e = bot.record_embed("A", one)
         self.assertIn(f"{one['yen']:,}円", str(e.to_dict()))
