@@ -63,6 +63,7 @@ class Settings:
     cheat_bonus: int = 10
     final_percent: int = 80
     dilute_percent: int = 50
+    handicap_percent: int = 220     # 2対1で、1人側の酔い限界を何%にするか
     penalty_dice: Dice = Dice(1, 6, 0)
     penalty_price: int = 500
     aliases: tuple[str, ...] = ()   # グラスに付ける架空の名前
@@ -101,6 +102,8 @@ class Player:
     dex: int = 10
     int_: int = 10
     is_cpu: bool = False
+    limit_percent: int = 100    # 2対1のハンデ
+    gave_up: bool = False
     drunk: int = 0
     cheats_left: int = 0
     diluted: bool = False   # 次の1杯を薄めてある
@@ -109,11 +112,15 @@ class Player:
 
     @property
     def limit(self) -> int:
-        return self.con * 5
+        return self.con * 5 * self.limit_percent // 100
 
     @property
     def busted(self) -> bool:
         return self.drunk > self.limit
+
+    @property
+    def out(self) -> bool:
+        return self.busted or self.gave_up
 
     @property
     def ratio(self) -> float:
@@ -144,7 +151,8 @@ class CheatResult:
 
 @dataclass
 class Match:
-    players: tuple[Player, Player]
+    """1対1、または2対1の勝負。2対1では players[0] が1人側で、2人側は1巡ごとに交代で飲む。"""
+    players: tuple[Player, ...]
     settings: Settings
     drinks: list[Drink]
     cheats: bool = False
@@ -158,7 +166,8 @@ class Match:
     poured: set[int] = field(default_factory=set)       # 飲まれずに相手へ入れられたグラス
     known: dict[int, set[int]] = field(default_factory=dict)    # uid -> 見抜いたグラス
     double: bool = False            # 先攻が「2杯飲む」を使った巡
-    winner: Player | None = None
+    winner: Player | None = None    # 2人側が勝ったときは、そのうちの1人
+    up: list[int] = field(default_factory=lambda: [0, 0])   # 各側で、次に飲む人の番号
 
     def __post_init__(self):
         for p in self.players:
@@ -168,10 +177,41 @@ class Match:
 
     @property
     def current(self) -> Player:
-        return self.players[(self.first + self.turn) % 2]
+        return self._active((self.first + self.turn) % 2)
+
+    @property
+    def sides(self) -> tuple[tuple[Player, ...], tuple[Player, ...]]:
+        return self.players[:1], self.players[1:]
+
+    def side(self, player: Player) -> int:
+        return 0 if player is self.players[0] else 1
+
+    def _active(self, side: int) -> Player:
+        return self.sides[side][self.up[side]]
 
     def opponent(self, player: Player) -> Player:
-        return self.players[1] if player is self.players[0] else self.players[0]
+        """相手側で、次に飲む人。"""
+        return self._active(1 - self.side(player))
+
+    def won(self, player: Player) -> bool:
+        return self.winner is not None and self.side(player) == self.side(self.winner)
+
+    def _rotate(self, side: int):
+        """次に飲む人を、まだ飲める相方に替える。いなければそのまま。"""
+        team = self.sides[side]
+        for k in range(1, len(team)):
+            i = (self.up[side] + k) % len(team)
+            if not team[i].out:
+                self.up[side] = i
+                return
+
+    def _drop(self, player: Player):
+        """つぶれた、または降参した人を外す。その側が全滅したら決着。"""
+        side = self.side(player)
+        if all(p.out for p in self.sides[side]):
+            self.winner = self.opponent(player)
+        elif self._active(side) is player:
+            self._rotate(side)
 
     def _deal(self):
         self.round_no += 1
@@ -188,7 +228,7 @@ class Match:
     def _add(self, player: Player, amount: int):
         player.drunk += amount
         if player.busted:
-            self.winner = self.opponent(player)
+            self._drop(player)
 
     def pick(self, index: int) -> DrinkResult:
         """いまの番の人がグラスを選んで飲む。勝負が続くなら番が進む。"""
@@ -208,12 +248,16 @@ class Match:
         elif diluted:
             gained = -(-gained * self.settings.dilute_percent // 100)   # 切り上げ
         self._add(p, gained)
-        if not self.winner:
+        # 2杯飲む途中でつぶれたら、残りは相方が引き継ぐ
+        if not self.winner and not (self.double and len(self.taken) == 1):
+            if not p.out:       # つぶれたときは、もう相方に替わっている
+                self._rotate(self.side(p))
             if self.turn == 0:
-                if not self.double or len(self.taken) == 2:
-                    self.turn = 1
+                self.turn = 1
             else:
-                self.first = 1 - self.first
+                # 2人側が交代で飲む間は2巡ごと。1巡ごとだと、相方の片方がいつも後攻になる
+                if self.round_no % 2 == 0 or not any(sum(not p.out for p in s) > 1 for s in self.sides):
+                    self.first = 1 - self.first
                 self._deal()
         return DrinkResult(p, drink, rolled, spiked, diluted, poured, gained)
 
@@ -275,7 +319,8 @@ class Match:
 
     def forfeit(self, player: Player):
         self._check_open()
-        self.winner = self.opponent(player)
+        player.gave_up = True
+        self._drop(player)
 
     # --- CPU ---
     def cpu_pick(self) -> int:

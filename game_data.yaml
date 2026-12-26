@@ -9,6 +9,7 @@ settings:
   cheat_bonus: 10         # 看破される確率 = 50 + (相手のINT - 自分のDEX) x 5 - この値
   final_percent: 80       # どちらかの酔いが限界のこの%に達したら「最終局面」になる
   dilute_percent: 50      # 「薄める」に成功した1杯で残る酔い（%、端数は切り上げ）。0 なら酔わない
+  handicap_percent: 220   # 2対1でハンデありのとき、1人側の酔い限界を何%にするか
   penalty_dice: 1d6       # 看破されたときの罰杯
   penalty_price: 500      # 罰杯1杯の値段（円）
 

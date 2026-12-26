@@ -59,7 +59,13 @@ def gauge(p: Player) -> str:
     return color * filled + "⬛" * (10 - filled)
 
 
+def names(players) -> str:
+    return "・".join(p.name for p in players)
+
+
 def mood(p: Player) -> str:
+    if p.gave_up:
+        return "🏳️ 降参"
     if p.busted:
         return "💫 撃沈"
     for border, text in ((0.9, "🫠 限界寸前"), (0.7, "🥴 千鳥足"), (0.45, "😵‍💫 酔っぱらい"),
@@ -100,7 +106,8 @@ class Table:
         body = self.log + ([extra] if extra else [])
         e.description = "\n".join(body)[:4000] or None
         for p in m.players:
-            e.add_field(name=f"{p.name}　{mood(p)}",
+            mark = "" if len(m.players) == 2 else "👤 " if m.side(p) == 0 else "👥 "
+            e.add_field(name=f"{mark}{p.name}　{mood(p)}",
                         value=f"{gauge(p)}\n酔い **{p.drunk}** / 限界 {p.limit}", inline=False)
         return e
 
@@ -156,11 +163,12 @@ class Table:
             for p in m.players:
                 if p.is_cpu:
                     continue
-                foe = m.opponent(p)
+                mine, foes = m.sides[m.side(p)], m.sides[1 - m.side(p)]
                 cups = [r for r in self.drinks if r.player is p and not r.poured]
                 top = max(cups, key=lambda r: r.gained, default=None)
                 storage.add_result(
-                    records, p.uid, won=p is m.winner, vs_cpu=foe.is_cpu, me=p.name, foe=foe.name,
+                    records, p.uid, won=m.won(p), vs_cpu=foes[0].is_cpu, team=len(m.players) > 2,
+                    me=names(mine), foe=names(foes),
                     cups=len(cups), yen=self.bill(p), date=date,
                     best=(f"{top.drink.emoji} {top.drink.name}", top.gained) if top else None)
             storage.save(RECORDS_FILE, records)
@@ -257,9 +265,10 @@ class Table:
             await self.play_pick(m.cpu_pick())
 
     def enter_final(self) -> str | None:
-        """どちらかが限界に近づいたら最終局面に入り、そのときの文面を返す。1つの勝負で1回だけ。"""
+        """どちらかの側の最後の1人が限界に近づいたら最終局面に入り、そのときの文面を返す。1つの勝負で1回だけ。"""
         m = self.match
-        near = [p for p in m.players if p.ratio * 100 >= SETTINGS.final_percent]
+        last = [alive[0] for side in m.sides if len(alive := [p for p in side if not p.out]) == 1]
+        near = [p for p in last if p.ratio * 100 >= SETTINGS.final_percent]
         if self.final or not near:
             return None
         self.final = True
@@ -304,6 +313,7 @@ class Table:
             self.log.append(detail)
         try:
             await self.beat()
+            await self.fallen(p)
             if turn == 1 and not m.winner:
                 await self.reveal(glasses, labels, taken, poured_set)
         finally:
@@ -340,6 +350,17 @@ class Table:
             self.log.append(f"{dice}　成功\n🚨 **バレた！** {p.name}の【{CHEAT_NAMES[kind]}】は見抜かれた。"
                             f"店中の視線の中、罰杯をあおる。酔い **+{r.penalty}**")
         await self.beat(color=AMBER if r.success else RED)
+        await self.fallen(p)
+
+    async def fallen(self, p: Player):
+        """2人側の1人がつぶれ、相方が引き継ぐときの演出。"""
+        m = self.match
+        if m.winner or not p.out:
+            return
+        mate = next(x for x in m.sides[m.side(p)] if not x.out)
+        self.log.append(f"💥 **ガシャーン！** {p.name}は笑顔のままテーブルに沈んだ。\n"
+                        f"🤝 勝負の行方は、**{mate.name}** ひとりに託された！")
+        await self.beat(color=RED, wait=1.6)
 
     async def play_appraise(self, index: int, itx: discord.Interaction | None):
         """結果は使った本人だけに見せる。全員の画面には、調べたことだけを出す。"""
@@ -361,7 +382,7 @@ class Table:
 
     async def finish(self, reason: str | None = None):
         m = self.match
-        winner, loser = m.winner, m.opponent(m.winner)
+        loser = m.opponent(m.winner)
         self.record()
         if reason is None:
             await self.beat(f"\n……{loser.name}の動きが止まった。", color=RED, title="🍻 …………")
@@ -370,7 +391,7 @@ class Table:
         await self.beat(color=RED)
         await self.reveal(m.glasses, m.labels, m.taken, m.poured)
         self.log.append(self.slip())
-        self.log.append(f"\n🏆 **{winner.name} の勝ち！**　（全{m.round_no}巡）")
+        self.log.append(f"\n🏆 **{names(m.sides[m.side(m.winner)])} の勝ち！**　（全{m.round_no}巡）")
         await self.show(self.embed(title="🏆 決着", color=GOLD))
 
 
@@ -450,13 +471,22 @@ class TurnView(ui.View):
         player = next((p for p in m.players if p.uid == itx.user.id), None)
         if player is None:
             return await itx.response.send_message("勝負の参加者ではありません。", ephemeral=True)
+        if player.out:
+            return await itx.response.send_message("あなたはもう勝負から抜けています。", ephemeral=True)
+        mate = next((p for p in m.sides[m.side(player)] if p is not player and not p.out), None)
         if player.uid not in self.giving_up:
             self.giving_up.add(player.uid)
+            result = f"あなたは抜けて、あとは{mate.name}が1人で続けます" if mate else "負けになります"
             return await itx.response.send_message(
-                "本当に降参しますか？　もう一度「降参」を押すと負けになります。", ephemeral=True)
+                f"本当に降参しますか？　もう一度「降参」を押すと{result}。", ephemeral=True)
         if await self.close(itx):
+            round_no, text = m.round_no, f"🏳️ {player.name}はそっとグラスを伏せた。"
             m.forfeit(player)
-            await self.table.finish(f"🏳️ {player.name}はそっとグラスを伏せた。")
+            if m.winner:
+                return await self.table.finish(text)
+            self.table.log.append(f"{text}\n🤝 勝負の行方は、**{mate.name}** ひとりに託された！")
+            await self.table.beat()
+            await self.table.advance(itx, round_no)
 
     async def on_timeout(self):
         t = self.table
@@ -501,7 +531,7 @@ class ChallengeView(ui.View):
         await itx.response.edit_message(
             content=f"🍻 **{self.challenger.name}** 対 **{player.name}**　勝負成立！",
             embed=None, view=None)
-        await start_match(itx, self.challenger, player, self.cheats)
+        await start_match(itx, self.challenger, player, cheats=self.cheats)
 
     async def decline(self, itx: discord.Interaction):
         allowed = {self.challenger.uid} | ({self.target.id} if self.target else set())
@@ -519,6 +549,111 @@ class ChallengeView(ui.View):
 
     async def on_error(self, itx, error, item):
         log.error("挑戦状の処理中にエラー", exc_info=error)
+
+
+class LobbyView(ui.View):
+    """2対1の募集。1人側1席、2人側2席が埋まると始まる。"""
+
+    def __init__(self, host: int, handicap: bool, cheats: bool):
+        super().__init__(timeout=TIMEOUT)
+        self.host, self.handicap, self.cheats = host, handicap, cheats
+        self.solo: Player | None = None
+        self.pair: list[Player] = []
+        self.message_edit = None
+        self.solo_button = self.add_button("1人側で参加", "👤", discord.ButtonStyle.danger, self.joiner("solo"))
+        self.pair_button = self.add_button("2人側で参加", "👥", discord.ButtonStyle.success, self.joiner("pair"))
+        self.add_button("抜ける・取りやめ", None, discord.ButtonStyle.secondary, self.leave)
+
+    def add_button(self, label, emoji, style, callback) -> ui.Button:
+        b = ui.Button(label=label, emoji=emoji, style=style,
+                      custom_id=f"nomi:{BOOT}:{secrets.token_hex(4)}")
+        b.callback = callback
+        self.add_item(b)
+        return b
+
+    def is_open(self, seat: str) -> bool:
+        return self.solo is None if seat == "solo" else len(self.pair) < 2
+
+    def joined(self, uid: int) -> bool:
+        return any(p.uid == uid for p in (self.solo, *self.pair) if p)
+
+    def sit(self, seat: str, player: Player):
+        if seat == "solo":
+            player.limit_percent = SETTINGS.handicap_percent if self.handicap else 100
+            self.solo = player
+        else:
+            self.pair.append(player)
+        self.refresh()
+
+    def refresh(self):
+        self.solo_button.disabled = not self.is_open("solo")
+        self.pair_button.disabled = not self.is_open("pair")
+
+    def embed(self) -> discord.Embed:
+        def seat(p: Player | None) -> str:
+            if p is None:
+                return "（募集中）"
+            sheet = f"　CON {p.con}・DEX {p.dex}・INT {p.int_}" if p.is_cpu else ""
+            return f"**{p.name}**{'（CPU）' if p.is_cpu else ''}　酔い限界 {p.limit}{sheet}"
+        rate = SETTINGS.handicap_percent / 100
+        cheats = f"あり（1人{SETTINGS.cheat_count}回まで。2杯飲むは数えない）" if self.cheats else "なし"
+        e = discord.Embed(title="📜 2対1の飲み比べ", color=AMBER, description=(
+            "・並んだ3つのグラスから、両側が交互に1つ選んで飲む\n"
+            "・2人側は、1巡ごとに交代で飲む。先攻と後攻は2巡ごとに交代\n"
+            "・2人側は、1人がつぶれても相方が続ける。2人ともつぶれたら負け\n"
+            f"・ハンデ：**{f'あり（1人側の酔い限界が{rate:g}倍）' if self.handicap else 'なし'}**\n"
+            f"・イカサマ：**{cheats}**"))
+        e.add_field(name="👤 1人側", value=seat(self.solo), inline=False)
+        e.add_field(name="👥 2人側", inline=False,
+                    value="\n".join(seat(p) for p in (*self.pair, None, None)[:2]))
+        return e
+
+    def joiner(self, seat: str):
+        async def callback(itx: discord.Interaction):
+            if self.joined(itx.user.id):
+                return await itx.response.send_message("もう席についています。", ephemeral=True)
+
+            async def done(modal_itx: discord.Interaction, player: Player):
+                await self.join(modal_itx, seat, player)
+            await itx.response.send_modal(SheetModal(itx.user, done))
+        return callback
+
+    async def join(self, itx: discord.Interaction, seat: str, player: Player):
+        if self.is_finished() or not self.is_open(seat) or self.joined(player.uid):
+            return await itx.response.send_message("その席はもう埋まったか、募集が終わっています。", ephemeral=True)
+        self.sit(seat, player)
+        self.message_edit = itx.edit_original_response
+        if self.solo is None or len(self.pair) < 2:
+            return await itx.response.edit_message(embed=self.embed(), view=self)
+        self.stop()
+        await itx.response.edit_message(
+            content=f"🍻 **{self.solo.name}** 対 **{names(self.pair)}**　2対1の勝負成立！",
+            embed=self.embed(), view=None)
+        await start_match(itx, self.solo, *self.pair, cheats=self.cheats)
+
+    async def leave(self, itx: discord.Interaction):
+        uid = itx.user.id
+        if uid == self.host:
+            self.stop()
+            return await itx.response.edit_message(content="🍵 今夜の2対1はお流れになった。",
+                                                   embed=None, view=None)
+        if not self.joined(uid):
+            return await itx.response.send_message("まだ席についていません。", ephemeral=True)
+        if self.solo and self.solo.uid == uid:
+            self.solo = None
+        self.pair = [p for p in self.pair if p.uid != uid]
+        self.refresh()
+        self.message_edit = itx.edit_original_response
+        await itx.response.edit_message(embed=self.embed(), view=self)
+
+    async def on_timeout(self):
+        try:
+            await self.message_edit(content="⌛ 募集の期限が切れた。", embed=None, view=None)
+        except discord.HTTPException:
+            log.exception("募集を閉じられませんでした")
+
+    async def on_error(self, itx, error, item):
+        log.error("募集の処理中にエラー", exc_info=error)
 
 
 class SheetModal(ui.Modal, title="飲み比べ：能力値の入力"):
@@ -563,11 +698,11 @@ class SheetModal(ui.Modal, title="飲み比べ：能力値の入力"):
 async def start_cpu_match(itx: discord.Interaction, player: Player, cpu: Player, cheats: bool):
     await itx.response.send_message(
         f"🍻 **{player.name}** 対 **{cpu.name}**（CPU：CON {cpu.con}・DEX {cpu.dex}・INT {cpu.int_}）　勝負成立！")
-    await start_match(itx, player, cpu, cheats)
+    await start_match(itx, player, cpu, cheats=cheats)
 
 
-async def start_match(itx: discord.Interaction, a: Player, b: Player, cheats: bool):
-    table = Table(Match((a, b), SETTINGS, DRINKS, cheats))
+async def start_match(itx: discord.Interaction, *players: Player, cheats: bool):
+    table = Table(Match(players, SETTINGS, DRINKS, cheats))
     await table.advance(itx, last_round=0)
 
 
@@ -671,12 +806,40 @@ async def cpu_battle(itx: discord.Interaction,
     await itx.response.send_modal(SheetModal(itx.user, ready))
 
 
+@bot.tree.command(name="2対1", description="1人対2人で飲み比べる。1人側はCPUでもPLでもよい")
+@app_commands.rename(solo="1人側", cpu_name="cpu名前", con="cpu_con", dex="cpu_dex", int_="cpu_int")
+@app_commands.describe(solo="1人側で飲む人", ハンデ="最初はあり（1人側の酔い限界が増える）。False にするとハンデなし",
+                       イカサマ="False にするとイカサマなしの勝負になる",
+                       cpu_name="1人側がCPUのときの名前（空欄なら「酒場の常連」）", con="CPUのCON（空欄ならダイス）",
+                       dex="CPUのDEX（空欄ならダイス）", int_="CPUのINT（空欄ならダイス）")
+@app_commands.choices(solo=[
+    app_commands.Choice(name="CPU（自分は2人側。相方を1人募集）", value="cpu"),
+    app_commands.Choice(name="自分（2人側を2人募集）", value="me"),
+    app_commands.Choice(name="募集する（自分は2人側。相方と相手を募集）", value="open")])
+@app_commands.guild_only()
+async def two_on_one(itx: discord.Interaction, solo: str, ハンデ: bool = True, イカサマ: bool = True,
+                     cpu_name: app_commands.Range[str, 1, 20] | None = None,
+                     con: app_commands.Range[int, 1, 99] | None = None,
+                     dex: app_commands.Range[int, 1, 99] | None = None,
+                     int_: app_commands.Range[int, 1, 99] | None = None):
+    async def ready(modal_itx: discord.Interaction, player: Player):
+        view = LobbyView(player.uid, ハンデ, イカサマ)
+        if solo == "cpu":
+            name = discord.utils.escape_markdown(" ".join((cpu_name or "").split()))
+            view.sit("solo", game.make_cpu(bot.user.id, random.SystemRandom(), name, con, dex, int_))
+        view.sit("solo" if solo == "me" else "pair", player)
+        view.message_edit = modal_itx.edit_original_response
+        await modal_itx.response.send_message(embed=view.embed(), view=view)
+
+    await itx.response.send_modal(SheetModal(itx.user, ready))
+
+
 def record_embed(name: str, r: dict) -> discord.Embed:
     e = discord.Embed(title=f"📒 {name} の戦績", color=AMBER)
     if not r:
         e.description = "まだ記録がありません。"
         return e
-    for key, label in (("pvp", "👥 対人戦"), ("cpu", "🤖 CPU戦")):
+    for key, label in (("pvp", "👥 対人戦"), ("cpu", "🤖 CPU戦"), ("team", "⚔️ 2対1")):
         win, lose = r.get(key, [0, 0])
         rate = f"（勝率 {win * 100 // (win + lose)}%）" if win + lose else ""
         e.add_field(name=label, value=f"**{win}勝 {lose}敗**{rate}")

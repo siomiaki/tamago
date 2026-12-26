@@ -29,11 +29,11 @@ def save(path: Path, data: dict):
     tmp.replace(path)
 
 
-def add_result(records: dict, uid: int, *, won: bool, vs_cpu: bool, me: str, foe: str,
+def add_result(records: dict, uid: int, *, won: bool, vs_cpu: bool, team: bool = False, me: str, foe: str,
                cups: int, yen: int, best: tuple[str, int] | None, date: str):
     """1人ぶんの勝負の結果を足し込む。"""
     r = records.setdefault(str(uid), {})
-    score = r.setdefault("cpu" if vs_cpu else "pvp", [0, 0])    # [勝ち, 負け]
+    score = r.setdefault("team" if team else "cpu" if vs_cpu else "pvp", [0, 0])    # [勝ち, 負け]
     score[0 if won else 1] += 1
     r["cups"] = r.get("cups", 0) + cups
     r["yen"] = r.get("yen", 0) + yen

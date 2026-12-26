@@ -140,6 +140,89 @@ class RuleTest(unittest.TestCase):
         self.assertFalse(m.can_cheat("double"))
 
 
+def trio(seed=1, con=99, cheats=False, **kw):
+    ps = [Player(i, n, con, **kw) for i, n in ((1, "S"), (2, "A"), (3, "B"))]
+    return Match(tuple(ps), bot.SETTINGS, bot.DRINKS, cheats, random.Random(seed)), *ps
+
+
+def step(m, side):
+    """side の番になるまで進める。"""
+    while m.side(m.current) != side:
+        m.pick(next(i for i in range(3) if i not in m.taken))
+
+
+class TeamRuleTest(unittest.TestCase):
+    def test_pair_alternates(self):
+        for seed in range(6):
+            m, s, a, b = trio(seed)
+            order = []
+            for _ in range(12):
+                order.append(m.current.name)
+                m.pick(next(i for i in range(3) if i not in m.taken))
+            for i in range(0, 12, 2):
+                self.assertIn("S", order[i:i + 2])          # 1人側は毎巡飲む
+            self.assertEqual([x for x in order if x != "S"], ["A", "B"] * 3)
+            self.assertEqual({"A", "B", "S"}, set(order[::2]))      # 全員に先攻が回る
+
+    def test_partner_continues(self):
+        m, s, a, b = trio()
+        step(m, 1)
+        self.assertIs(m.current, a)
+        a.drunk = a.limit
+        m.pick(next(i for i in range(3) if i not in m.taken))
+        self.assertTrue(a.out)
+        self.assertIsNone(m.winner)
+        for _ in range(4):
+            step(m, 1)
+            self.assertIs(m.current, b)
+            m.pick(next(i for i in range(3) if i not in m.taken))
+        step(m, 1)
+        b.drunk = b.limit
+        m.pick(next(i for i in range(3) if i not in m.taken))
+        self.assertIs(m.winner, s)
+        self.assertEqual((m.won(s), m.won(a), m.won(b)), (True, False, False))
+
+    def test_solo_loses_and_fallen_partner_wins(self):
+        m, s, a, b = trio()
+        m.forfeit(a)
+        self.assertIsNone(m.winner)
+        m.forfeit(s)
+        self.assertIs(m.winner, b)
+        self.assertEqual((m.won(s), m.won(a), m.won(b)), (False, True, True))
+
+    def test_handover_on_same_turn(self):
+        for kind in ("penalty", "double", "forfeit"):
+            m, s, a, b = trio(cheats=True)
+            while not (m.current is a and m.turn == 0):
+                m.pick(next(i for i in range(3) if i not in m.taken))
+            a.drunk = a.limit
+            if kind == "penalty":
+                with patch.object(Match, "detect_chance", return_value=100):
+                    m.cheat("dilute")
+            elif kind == "double":
+                m.cheat("double")
+                m.pick(0)
+            else:
+                m.forfeit(a)
+            self.assertEqual((m.current, m.turn, m.winner), (b, 0, None))   # 同じ番を相方が引き継ぐ
+            free = [i for i in range(3) if i not in m.taken]
+            m.pick(free[0])
+            self.assertEqual((m.current, m.turn, len(m.taken)), (s, 1, 2 if kind == "double" else 1))
+
+    def test_pour_hits_next_drinker(self):
+        for turn in (0, 1):
+            m, s, a, b = trio(cheats=True)
+            while not (m.current is s and m.turn == turn):
+                m.pick(next(i for i in range(3) if i not in m.taken))
+            target = m.opponent(s)
+            with patch.object(Match, "detect_chance", return_value=0):
+                m.cheat("pour")
+            r = m.pick(next(i for i in range(3) if i not in m.taken))
+            self.assertEqual(target.spiked, r.rolled)
+            step(m, 1)
+            self.assertIs(m.current, target)
+
+
 class Screen:
     """Discord の代わりに、送られた画面と押せるボタンを覚える。"""
 
@@ -207,6 +290,92 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         loser = table.match.opponent(table.match.winner)
         self.assertTrue(loser.busted)
         self.assertFalse(table.match.winner.busted)
+
+    async def play_team(self, seed, cpu, cheats, handicap):
+        rng, s = random.Random(seed), Screen()
+        solo = game.make_cpu(9, rng) if cpu else Player(9, "S", 10, 13, 10)
+        solo.limit_percent = 200 if handicap else 100
+        a, b = Player(1, "A", 10, 13, 10), Player(2, "B", 8, 13, 10)
+        t = bot.Table(Match((solo, a, b), bot.SETTINGS, bot.DRINKS, cheats, rng))
+        m = t.match
+        await t.advance(s.itx(1), 0)
+        for _ in range(300):
+            if m.winner:
+                break
+            self.assertFalse(m.current.is_cpu or m.current.out)
+            self.assertIn(f"**{m.current.name}** の番", s.embed.description)
+            buttons = [c for c in s.view.children if not c.disabled]
+            c = rng.choice(buttons)
+            uid = rng.choice([p.uid for p in m.players if not p.is_cpu]) if c.label == "降参" else m.current.uid
+            await c.callback(s.itx(uid))
+        self.assertIsNone(s.view)
+        self.assertEqual(s.embed.title, "🏆 決着")
+        self.assertLess(len(s.embed.description), 3900)
+        self.assertEqual(s.sent, m.round_no)
+        lost = m.sides[1 - m.side(m.winner)]
+        self.assertTrue(all(p.out for p in lost))
+        self.assertFalse(m.winner.out)
+        self.assertIn(f"{bot.names(m.sides[m.side(m.winner)])} の勝ち", s.embed.description)
+        for p in m.players:
+            self.assertEqual(p.drunk, sum(r.gained for r in t.drinks if r.player is p)
+                             + sum(r.penalty for r in t.cheats if r.player is p))
+        return m
+
+    async def test_team_games(self):
+        for seed in range(60):
+            for cpu in (False, True):
+                for cheats in (False, True):
+                    with self.subTest(seed=seed, cpu=cpu, cheats=cheats):
+                        await self.play_team(seed, cpu, cheats, seed % 2 == 0)
+
+    async def test_team_records(self):
+        wins = sum([m.won(m.players[1]) for m in [await self.play_team(i, True, True, True) for i in range(8)]])
+        records = storage.load(bot.RECORDS_FILE)
+        self.assertEqual(set(records), {"1", "2"})
+        for uid in "12":
+            self.assertEqual(records[uid]["team"], [wins, 8 - wins])
+            self.assertNotIn("cpu", records[uid])
+            self.assertEqual(records[uid]["recent"][0]["me"], "A・B")
+        self.assertIn("2対1", str(bot.record_embed("A", records["1"]).to_dict()))
+        long = {**records["1"], "recent": [{"date": "12/26", "me": "\\*" * 40 + "・", "foe": "\\*" * 20,
+                                            "won": True, "cpu": True}] * 10}
+        e = bot.record_embed("A", long)
+        self.assertLessEqual(max(len(f.value) for f in e.fields), 1024)
+
+    async def test_lobby(self):
+        pct = bot.SETTINGS.handicap_percent
+        user = lambda i: NS(id=i, display_name=f"U{i}")
+        def itx(i):
+            return NS(user=user(i), response=AsyncMock(), edit_original_response=AsyncMock())
+        for solo, handicap in (("cpu", True), ("me", False), ("open", True)):
+            with patch.object(bot.Bot, "user", NS(id=9)), patch("bot.load_sheets", return_value={}), \
+                    patch("bot.start_match", AsyncMock()) as start:
+                i = itx(1)
+                await bot.two_on_one.callback(i, solo, handicap, True, "店長" if solo == "cpu" else None, 18)
+                await i.response.send_modal.await_args.args[0].done(i, Player(1, "P1", 10))
+                view = i.response.send_message.await_args.kwargs["view"]
+                self.assertEqual(view.solo_button.disabled, solo != "open")
+                i = itx(1)
+                await view.pair_button.callback(i)      # 二重には座れない
+                i.response.send_modal.assert_not_awaited()
+                i = itx(2)
+                await view.join(i, "pair", Player(2, "P2", 10))
+                if solo != "cpu":
+                    start.assert_not_awaited()
+                    await view.leave(itx(2))            # 抜けると席が空く
+                    self.assertFalse(view.joined(2))
+                    await view.join(itx(3), "pair", Player(3, "P3", 10))
+                    await view.join(itx(2), "pair" if solo == "me" else "solo", Player(2, "P2", 10))
+                start.assert_awaited_once()
+                players = start.await_args.args[1:]
+                self.assertEqual(len(players), 3)
+                self.assertEqual(players[0].name, {"cpu": "店長", "me": "P1", "open": "P2"}[solo])
+                self.assertEqual(players[0].limit, {"cpu": 90 * pct // 100, "me": 50, "open": 50 * pct // 100}[solo])
+                self.assertEqual([p.limit for p in players[1:]], [50, 50])
+                late = itx(4)
+                await view.join(late, "pair", Player(4, "P4", 10))
+                late.response.edit_message.assert_not_awaited()
+                start.assert_awaited_once()
 
     async def test_full_games(self):
         for seed in range(100):
@@ -443,7 +612,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_commands_are_valid(self):
         names = {c.name for c in bot.bot.tree.get_commands()}
-        self.assertEqual(names, {"飲み比べ", "cpu戦", "戦績", "お酒リスト"})
+        self.assertEqual(names, {"飲み比べ", "cpu戦", "2対1", "戦績", "お酒リスト"})
         for c in bot.bot.tree.get_commands():
             c.to_dict(bot.bot.tree)
 
