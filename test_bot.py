@@ -402,6 +402,20 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(seed=seed, cpu=cpu, cheats=cheats):
                         await self.play(seed, cpu, cheats)
 
+    async def test_help_and_updates(self):
+        for command, make in ((bot.show_help, bot.help_embed), (bot.show_updates, bot.updates_embed)):
+            itx = NS(response=NS(send_message=AsyncMock()))
+            await command.callback(itx)
+            sent = itx.response.send_message.call_args.kwargs
+            self.assertTrue(sent["ephemeral"])
+            e = sent["embed"]
+            self.assertLessEqual(len(e), 6000)
+            self.assertLessEqual(max(len(f.value) for f in e.fields), 1024)
+        for c in bot.bot.tree.get_commands():       # 説明に載せ忘れたコマンドがない
+            self.assertIn(f"`/{c.name}`", bot.help_embed().fields[0].value)
+        dates = [u["date"] for u in bot.SETTINGS.updates]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+
     async def test_drink_list_pages(self):
         itx = NS(response=NS(send_message=AsyncMock()), followup=NS(send=AsyncMock()))
         await bot.drink_list.callback(itx)
@@ -644,7 +658,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_commands_are_valid(self):
         names = {c.name for c in bot.bot.tree.get_commands()}
-        self.assertEqual(names, {"飲み比べ", "cpu戦", "2対1", "戦績", "お酒リスト"})
+        self.assertEqual(names, {"飲み比べ", "cpu戦", "2対1", "戦績", "お酒リスト", "help", "アップデート"})
         for c in bot.bot.tree.get_commands():
             c.to_dict(bot.bot.tree)
 

@@ -71,6 +71,7 @@ class Settings:
     aliases: tuple[str, ...] = ()   # グラスに付ける架空の名前
     final_lines: tuple[str, ...] = ("店の灯りが、静かに落ちた。",)
     master_lines: tuple[str, ...] = ("いらっしゃい。",)
+    updates: tuple[dict, ...] = ()  # 更新履歴（新しい順）
 
 
 def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
@@ -82,7 +83,7 @@ def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
     aliases = tuple(dict.fromkeys(str(a) for a in raw["aliases"]))
     if len(aliases) < 6:
         raise ValueError("aliases は6つ以上必要です")
-    for key in ("final_lines", "master_lines"):
+    for key in ("final_lines", "master_lines", "updates"):
         if raw.get(key):
             opts[key] = tuple(raw[key])
     settings = Settings(**opts, aliases=aliases)

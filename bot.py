@@ -888,6 +888,64 @@ async def drink_list(itx: discord.Interaction):
             title=f"🍾 お酒リスト（全{len(DRINKS)}種）{i + 1}/{len(pages)}", description=page, color=AMBER))
 
 
+REPO = "https://github.com/siomiaki/tamago/blob/main"
+
+
+def help_embed() -> discord.Embed:
+    s = SETTINGS
+    e = discord.Embed(title="📖 飲み比べの遊び方", color=AMBER, description=(
+        "3つのグラスから交互に1つ選んで飲み、先に酔い限界（CON×5）を**超えた**ほうが負け。"))
+    e.add_field(name="🍻 コマンド", inline=False, value=(
+        "`/飲み比べ` 挑戦状を出す。相手を空欄にすると誰でも受けられる\n"
+        "`/cpu戦` CPUと戦う。名前と能力値も決められる\n"
+        "`/2対1` 1人対2人の勝負を募集する\n"
+        "`/戦績` 勝敗と過去の勝負を見る\n"
+        "`/お酒リスト` お酒と酔い度、値段の一覧\n"
+        "`/アップデート` 最近の更新内容\n"
+        "`/help` この説明"))
+    e.add_field(name="🥃 流れ", inline=False, value=(
+        "1. 名前と CON・DEX・INT を入力する\n"
+        "2. 先攻、後攻の順にグラスを1つずつ選んで飲む。グラスの名前は中身と関係ない\n"
+        "3. お酒の酔い度のダイスを振り、出た目だけ酔いがたまる\n"
+        "4. 2人が飲み終えると、3杯の正体がわかる\n"
+        "5. 先攻と後攻を入れ替えて、次の巡へ\n"
+        f"{TIMEOUT / 60:g}分間操作がないと流局。「降参」は2回押すと成立"))
+    e.add_field(name=f"🃏 イカサマ（1つの勝負で1人{s.cheat_count}回まで）", inline=False, value=(
+        "自分の番の、飲む前に使える。失敗しても1回に数える\n"
+        "・**見抜く** INT×5%で成功。グラス1つの正体が自分だけにわかる\n"
+        f"・**薄める** 自分の次の1杯の酔いが{s.dilute_percent}%になる\n"
+        "・**盛る** 自分の次の1杯を飲まずに、相手の次の1杯へ入れる\n"
+        "・**2杯飲む** 先攻だけ。2杯飲み、残った1杯を相手に飲ませる。必ず成功し、回数に数えない\n"
+        f"「薄める」「盛る」は {50 - s.cheat_bonus}＋（相手のINT−自分のDEX）×5% で見破られ、"
+        f"罰杯で酔い +{s.penalty_dice}"))
+    e.add_field(name="⚔️ 2対1", inline=False, value=(
+        "2人側は1巡ごとに交代で飲み、1人がつぶれても相方が続ける。"
+        f"ハンデありなら、1人側の酔い限界が{s.handicap_percent / 100:g}倍になる"))
+    e.add_field(name="📄 規約", inline=False, value=(
+        f"[利用規約]({REPO}/TERMS.md)　[プライバシーポリシー]({REPO}/PRIVACY.md)"))
+    return e
+
+
+def updates_embed() -> discord.Embed:
+    e = discord.Embed(title="📢 アップデート情報", color=AMBER)
+    for u in SETTINGS.updates[:5]:
+        e.add_field(name=f"{u['date']}　{u['title']}", inline=False,
+                    value="\n".join(f"・{x}" for x in u["items"]))
+    if not e.fields:
+        e.description = "まだお知らせはありません。"
+    return e
+
+
+@bot.tree.command(name="help", description="飲み比べの遊び方とコマンドの説明を見る")
+async def show_help(itx: discord.Interaction):
+    await itx.response.send_message(embed=help_embed(), ephemeral=True)
+
+
+@bot.tree.command(name="アップデート", description="飲み比べBOTの最近の更新内容を見る")
+async def show_updates(itx: discord.Interaction):
+    await itx.response.send_message(embed=updates_embed(), ephemeral=True)
+
+
 def read_token() -> str:
     token = os.environ.get("NOMIKURABE_TOKEN", "")
     file = HERE / "token.txt"
