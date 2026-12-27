@@ -111,3 +111,8 @@ Northflank などで動かす場合は、`Dockerfile` でビルドし、次の�
 ```
 .venv\Scripts\python.exe -m unittest
 ```
+
+## 利用規約とプライバシーポリシー
+
+- [利用規約](TERMS.md)
+- [プライバシーポリシー](PRIVACY.md)
