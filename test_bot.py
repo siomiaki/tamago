@@ -402,6 +402,20 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(seed=seed, cpu=cpu, cheats=cheats):
                         await self.play(seed, cpu, cheats)
 
+    async def test_drink_list_pages(self):
+        itx = NS(response=NS(send_message=AsyncMock()), followup=NS(send=AsyncMock()))
+        await bot.drink_list.callback(itx)
+        itx.response.send_message.assert_awaited_once()
+        calls = itx.response.send_message.call_args_list + itx.followup.send.call_args_list
+        self.assertTrue(all(c.kwargs["ephemeral"] for c in calls))
+        pages = [c.kwargs["embed"].description for c in calls]
+        self.assertLessEqual(max(p.count("\n") + 1 for p in pages), 35)
+        self.assertLessEqual(max(map(len, pages)), 4000)
+        rows = "\n".join(pages).split("\n")
+        self.assertEqual(len(rows), len(bot.DRINKS))
+        for d in bot.DRINKS:
+            self.assertEqual(sum(f"**{d.name}**" in r for r in rows), 1)
+
     async def test_double_click_drinks_once(self):
         s, m = Screen(), match(con=(99, 99))
         t = bot.Table(m)

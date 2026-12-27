@@ -873,19 +873,19 @@ async def show_record(itx: discord.Interaction, 相手: discord.User | None = No
     await itx.response.send_message(embed=record_embed(discord.utils.escape_markdown(user.display_name), r))
 
 
+LIST_ROWS = 35      # お酒リストの1通に載せる数
+
+
 @bot.tree.command(name="お酒リスト", description="飲み比べに出てくるお酒の一覧")
 async def drink_list(itx: discord.Interaction):
     rows = [f"{full_name(d)}　`{strength_text(d)}`　{d.price:,}円"
             for d in sorted(DRINKS, key=lambda d: (d.rare, d.strength.average))]
-    pages = [""]
-    for row in rows:        # 1通に入りきらない分は、次のメッセージに分ける
-        if len(pages[-1]) + len(row) > 4000:
-            pages.append("")
-        pages[-1] += row + "\n"
+    # 絵文字や太字が多すぎると、Discord の画面では字数の上限より手前で表示が切れるので、行数で分ける
+    pages = ["\n".join(rows[i:i + LIST_ROWS]) for i in range(0, len(rows), LIST_ROWS)]
     for i, page in enumerate(pages):
         send = itx.followup.send if i else itx.response.send_message
         await send(ephemeral=True, embed=discord.Embed(
-            title=f"🍾 お酒リスト（全{len(DRINKS)}種）" if not i else None, description=page, color=AMBER))
+            title=f"🍾 お酒リスト（全{len(DRINKS)}種）{i + 1}/{len(pages)}", description=page, color=AMBER))
 
 
 def read_token() -> str:
