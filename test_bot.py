@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import random
 import re
 import tempfile
@@ -28,7 +29,11 @@ class RuleTest(unittest.TestCase):
                 Dice.parse(bad)
 
     def test_drinks(self):
-        self.assertEqual(len({d.name for d in bot.DRINKS}), 40)
+        self.assertEqual(len({d.name for d in bot.DRINKS}), 100)
+        self.assertEqual(sum(d.rare for d in bot.DRINKS), 10)
+        mixed = next(d for d in bot.DRINKS if d.name == "米焼酎のお湯割り")
+        self.assertEqual((str(mixed.strength), mixed.price, len(mixed.lines)), ("2d6+2", 550, 6))
+        self.assertFalse([(a, d.name) for a in bot.SETTINGS.aliases for d in bot.DRINKS if d.name in a])
         self.assertTrue(all(d.price > 0 for d in bot.DRINKS))
         n = Narrator.load()
         for text in [d.taste for d in bot.DRINKS] + [x for d in bot.DRINKS for x in d.lines] + list(bot.SETTINGS.aliases) + [x for t in n.tiers for x in t["lines"]]:
@@ -37,7 +42,8 @@ class RuleTest(unittest.TestCase):
     def test_lines_vary(self):
         n = Narrator.load()
         self.assertFalse(n.enabled)         # 最初の設定では通信しない
-        self.assertEqual(len({x for d in bot.DRINKS for x in d.lines}), 120)
+        lines = [x for d in bot.DRINKS for x in d.lines]
+        self.assertEqual(len(set(lines)), len(lines))
         n._request = AsyncMock()
         for d in bot.DRINKS:
             for gained in (1, 6, 10, 16, 30):
@@ -46,6 +52,18 @@ class RuleTest(unittest.TestCase):
                 self.assertTrue(all(a != b for a, b in zip(texts, texts[1:])))
                 self.assertLessEqual(max(map(len, texts)), 90)
         n._request.assert_not_awaited()
+
+    def test_rare(self):
+        def rounds(percent):
+            m = match(con=(99, 99))
+            m.settings = dataclasses.replace(m.settings, rare_percent=percent)
+            for _ in range(4000):
+                m._deal()
+                self.assertEqual(len({d.name for d in m.glasses}), 3)
+                yield sum(d.rare for d in m.glasses)
+        self.assertEqual(set(rounds(0)), {0})
+        self.assertEqual(set(rounds(100)), {1})
+        self.assertAlmostEqual(sum(rounds(10)) / 4000, 0.1, delta=0.02)
 
     def test_turn_order_alternates(self):
         m = match(con=(99, 99))

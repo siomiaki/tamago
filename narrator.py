@@ -58,7 +58,7 @@ class Narrator:
     @classmethod
     def load(cls, path: Path = game.DATA_FILE) -> "Narrator":
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return cls(raw.get("narrator") or {}, raw["tiers"], [d["name"] for d in raw["drinks"]])
+        return cls(raw.get("narrator") or {}, raw["tiers"], [d.name for d in game.load_data(path)[1]])
 
     def tier(self, gained: int) -> int:
         for i, t in enumerate(self.tiers[:-1]):

@@ -79,6 +79,11 @@ def strength_text(drink: game.Drink) -> str:
     return f"酔い {drink.strength}"
 
 
+def full_name(drink: game.Drink) -> str:
+    """正体を明かすときの名前。"""
+    return f"{drink.emoji} **{drink.name}**" + ("　✨**レア**" if drink.rare else "")
+
+
 def glass_text(drink: game.Drink, label: str) -> str:
     """まだ飲まれていないグラスの見え方。"""
     text = f"{drink.emoji} **{drink.name}**" if SETTINGS.show_name else f"🥃 **{label}**"
@@ -145,7 +150,7 @@ class Table:
             if i in taken:
                 who = f"{taken[i].name}が" + ("相手に盛った" if i in poured else "飲んだ")
             alias = "" if SETTINGS.show_name else f"{labels[i]} → "
-            self.log.append(f"{NUMBERS[i]} {alias}{d.emoji} **{d.name}**　`{strength_text(d)}`（{who}）")
+            self.log.append(f"{NUMBERS[i]} {alias}{full_name(d)}　`{strength_text(d)}`（{who}）")
             if slow:
                 await self.beat()
 
@@ -372,7 +377,7 @@ class Table:
         if itx is None:
             return
         drink = self.match.glasses[index]
-        result = (f"成功！　{NUMBERS[index]} の正体は {drink.emoji} **{drink.name}**　`{strength_text(drink)}`"
+        result = (f"成功！　{NUMBERS[index]} の正体は {full_name(drink)}　`{strength_text(drink)}`"
                   if r.success else f"失敗……　{NUMBERS[index]} の正体はわからなかった。")
         try:
             await itx.followup.send(f"🔍 INT判定：1d100 ≦ {r.chance} → **{r.roll}**　{result}\n"
@@ -870,10 +875,17 @@ async def show_record(itx: discord.Interaction, 相手: discord.User | None = No
 
 @bot.tree.command(name="お酒リスト", description="飲み比べに出てくるお酒の一覧")
 async def drink_list(itx: discord.Interaction):
-    rows = [f"{d.emoji} **{d.name}**　`{strength_text(d)}`　{d.price:,}円"
-            for d in sorted(DRINKS, key=lambda d: d.strength.average)]
-    await itx.response.send_message(ephemeral=True, embed=discord.Embed(
-        title="🍾 お酒リスト", description="\n".join(rows)[:4000], color=AMBER))
+    rows = [f"{full_name(d)}　`{strength_text(d)}`　{d.price:,}円"
+            for d in sorted(DRINKS, key=lambda d: (d.rare, d.strength.average))]
+    pages = [""]
+    for row in rows:        # 1通に入りきらない分は、次のメッセージに分ける
+        if len(pages[-1]) + len(row) > 4000:
+            pages.append("")
+        pages[-1] += row + "\n"
+    for i, page in enumerate(pages):
+        send = itx.followup.send if i else itx.response.send_message
+        await send(ephemeral=True, embed=discord.Embed(
+            title=f"🍾 お酒リスト（全{len(DRINKS)}種）" if not i else None, description=page, color=AMBER))
 
 
 def read_token() -> str:

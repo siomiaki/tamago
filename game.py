@@ -51,6 +51,7 @@ class Drink:
     taste: str
     price: int = 0
     lines: tuple[str, ...] = ()     # 飲んだときの味の文
+    rare: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,7 @@ class Settings:
     final_percent: int = 80
     dilute_percent: int = 50
     handicap_percent: int = 220     # 2対1で、1人側の酔い限界を何%にするか
+    rare_percent: int = 10          # 1巡に1杯、レア酒が混ざる確率
     penalty_dice: Dice = Dice(1, 6, 0)
     penalty_price: int = 500
     aliases: tuple[str, ...] = ()   # グラスに付ける架空の名前
@@ -84,14 +86,31 @@ def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
         if raw.get(key):
             opts[key] = tuple(raw[key])
     settings = Settings(**opts, aliases=aliases)
-    drinks = [
-        Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"], int(d.get("price", 0)),
-              tuple(d["lines"]))
-        for d in raw["drinks"]
-    ]
+    drinks = [_drink(d) for d in raw["drinks"]] + _mixed(raw.get("bases") or [], raw.get("styles") or {})
     if len(drinks) < 3:
         raise ValueError("お酒は3種類以上必要です")
+    drinks += [_drink(d, rare=True) for d in raw.get("rare_drinks") or []]
+    if len({d.name for d in drinks}) < len(drinks):
+        raise ValueError("同じ名前のお酒があります")
     return settings, drinks
+
+
+def _drink(d: dict, rare: bool = False) -> Drink:
+    return Drink(d["name"], d["emoji"], Dice.parse(d["strength"]), d["taste"], int(d.get("price", 0)),
+                 tuple(d["lines"]), rare)
+
+
+def _mixed(bases: list[dict], styles: dict[str, dict]) -> list[Drink]:
+    """もとのお酒と割り方を組み合わせる。"""
+    drinks = []
+    for b in bases:
+        dice = Dice.parse(b["dice"])
+        for s in (styles[name] for name in b["styles"]):
+            drinks.append(Drink(
+                s["name"].format(b["name"]), b["emoji"], Dice(dice.count, dice.sides, dice.bonus + int(s["bonus"])),
+                f"{b['taste']}、{s['taste']}", int(b["price"]) + int(s["price"]),
+                tuple(x + y for x in b["lines"] for y in s["lines"])))
+    return drinks
 
 
 @dataclass
@@ -217,7 +236,10 @@ class Match:
         self.round_no += 1
         self.turn = 0
         self.taken, self.poured, self.known, self.double = {}, set(), {}, False
-        self.glasses = self.rng.sample(self.drinks, 3)
+        self.glasses = self.rng.sample([d for d in self.drinks if not d.rare], 3)
+        rares = [d for d in self.drinks if d.rare]
+        if rares and self.rng.random() * 100 < self.settings.rare_percent:
+            self.glasses[self.rng.randrange(3)] = self.rng.choice(rares)
         # 前の巡と同じ名前は続けて出さない
         self.labels = self.rng.sample([a for a in self.settings.aliases if a not in self.labels], 3)
 
@@ -327,7 +349,8 @@ class Match:
         """見えている中でいちばん弱い酒を選ぶ。見抜いた酒が平均より強ければ避ける。"""
         free = [i for i in range(3) if i not in self.taken]
         known = set(free) if self.settings.show_strength else self.known.get(self.current.uid, set())
-        usual = sum(d.strength.average for d in self.drinks) / len(self.drinks)
+        common = [d for d in self.drinks if not d.rare]
+        usual = sum(d.strength.average for d in common) / len(common)
         guess = {i: self.glasses[i].strength.average if i in known else usual for i in free}
         best = min(guess.values())
         return self.rng.choice([i for i in free if guess[i] == best])
