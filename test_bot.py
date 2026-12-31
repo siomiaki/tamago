@@ -395,6 +395,44 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
                 late.response.edit_message.assert_not_awaited()
                 start.assert_awaited_once()
 
+    async def test_cpu_duo(self):
+        """CPU2人との勝負は、入力するとすぐ始まり、最後まで進む。"""
+        rolled = set()
+        for seed in range(24):
+            handicap, named = seed % 2 == 0, seed % 3 == 0
+            s, rng, tables = Screen(), random.Random(seed), []
+            i = s.itx(1)
+            i.user.display_name = "U1"
+            real = bot.Table
+            with patch.object(bot.Bot, "user", NS(id=9)), patch("bot.load_sheets", return_value={}), \
+                    patch("bot.Table", lambda m: tables.append(real(m)) or tables[-1]):
+                await bot.two_on_one.callback(i, "duo", handicap, True, "店長" if named else None, 15 if named else None)
+                await i.response.send_modal.await_args.args[0].done(i, Player(1, "P1", 12))
+            shown = i.response.send_message.await_args.kwargs
+            self.assertNotIn("view", shown)
+            self.assertNotIn("募集中", str(shown["embed"].to_dict()))
+            m = tables[0].match
+            me, *cpus = m.players
+            self.assertEqual([p.name for p in cpus], ["店長", "店長の相棒"] if named else ["酒場の常連", "酒場の用心棒"])
+            if named:
+                self.assertEqual([p.con for p in cpus], [15, 15])
+            else:       # 空欄なら1人ずつダイス（2d6+6）
+                self.assertTrue(all(8 <= p.con <= 18 for p in cpus))
+                rolled.add(tuple(p.con for p in cpus))
+            self.assertEqual(me.limit, 60 * (bot.SETTINGS.handicap_percent if handicap else 100) // 100)
+            for _ in range(200):
+                if m.winner:
+                    break
+                self.assertIs(m.current, me)        # CPU の番は自動で進む
+                free = [n for n in range(3) if n not in m.taken]
+                await s.view.children[rng.choice(free)].callback(s.itx(1))
+            self.assertIsNotNone(m.winner)
+            self.assertEqual(all(p.out for p in cpus), m.won(me))
+        self.assertGreater(len(rolled), 1)
+        self.assertTrue(any(a != b for a, b in rolled))
+        self.assertEqual(sum(storage.load(bot.RECORDS_FILE)["1"]["team"]), 24)
+        self.assertEqual(set(storage.load(bot.RECORDS_FILE)), {"1"})
+
     async def test_full_games(self):
         for seed in range(100):
             for cpu in (False, True):

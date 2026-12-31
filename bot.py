@@ -630,10 +630,13 @@ class LobbyView(ui.View):
         self.message_edit = itx.edit_original_response
         if self.solo is None or len(self.pair) < 2:
             return await itx.response.edit_message(embed=self.embed(), view=self)
+        await self.begin(itx, itx.response.edit_message, view=None)
+
+    async def begin(self, itx: discord.Interaction, show, **kw):
+        """席が埋まったので勝負を始める。show は顔ぶれを見せる方法（新しく送るか、募集を書き換えるか）。"""
         self.stop()
-        await itx.response.edit_message(
-            content=f"🍻 **{self.solo.name}** 対 **{names(self.pair)}**　2対1の勝負成立！",
-            embed=self.embed(), view=None)
+        await show(content=f"🍻 **{self.solo.name}** 対 **{names(self.pair)}**　2対1の勝負成立！",
+                   embed=self.embed(), **kw)
         await start_match(itx, self.solo, *self.pair, cheats=self.cheats)
 
     async def leave(self, itx: discord.Interaction):
@@ -815,11 +818,13 @@ async def cpu_battle(itx: discord.Interaction,
 @app_commands.rename(solo="1人側", cpu_name="cpu名前", con="cpu_con", dex="cpu_dex", int_="cpu_int")
 @app_commands.describe(solo="1人側で飲む人", ハンデ="最初はあり（1人側の酔い限界が増える）。False にするとハンデなし",
                        イカサマ="False にするとイカサマなしの勝負になる",
-                       cpu_name="1人側がCPUのときの名前（空欄なら「酒場の常連」）", con="CPUのCON（空欄ならダイス）",
+                       cpu_name="CPUの名前（空欄なら「酒場の常連」）",
+                       con="CPUのCON（空欄ならダイス）",
                        dex="CPUのDEX（空欄ならダイス）", int_="CPUのINT（空欄ならダイス）")
 @app_commands.choices(solo=[
     app_commands.Choice(name="CPU（自分は2人側。相方を1人募集）", value="cpu"),
     app_commands.Choice(name="自分（2人側を2人募集）", value="me"),
+    app_commands.Choice(name="自分（相手はCPU2人。すぐ始まる）", value="duo"),
     app_commands.Choice(name="募集する（自分は2人側。相方と相手を募集）", value="open")])
 @app_commands.guild_only()
 async def two_on_one(itx: discord.Interaction, solo: str, ハンデ: bool = True, イカサマ: bool = True,
@@ -829,8 +834,14 @@ async def two_on_one(itx: discord.Interaction, solo: str, ハンデ: bool = True
                      int_: app_commands.Range[int, 1, 99] | None = None):
     async def ready(modal_itx: discord.Interaction, player: Player):
         view = LobbyView(player.uid, ハンデ, イカサマ)
+        name = discord.utils.escape_markdown(" ".join((cpu_name or "").split()))
+        if solo == "duo":       # 人を待たないので、募集せずに始める
+            view.sit("solo", player)
+            for cpu in (name or "酒場の常連", f"{name}の相棒" if name else "酒場の用心棒"):
+                view.sit("pair", game.make_cpu(bot.user.id, random.SystemRandom(), cpu,
+                                               con, dex, int_))
+            return await view.begin(modal_itx, modal_itx.response.send_message)
         if solo == "cpu":
-            name = discord.utils.escape_markdown(" ".join((cpu_name or "").split()))
             view.sit("solo", game.make_cpu(bot.user.id, random.SystemRandom(), name, con, dex, int_))
         view.sit("solo" if solo == "me" else "pair", player)
         view.message_edit = modal_itx.edit_original_response
@@ -898,7 +909,7 @@ def help_embed() -> discord.Embed:
     e.add_field(name="🍻 コマンド", inline=False, value=(
         "`/飲み比べ` 挑戦状を出す。相手を空欄にすると誰でも受けられる\n"
         "`/cpu戦` CPUと戦う。名前と能力値も決められる\n"
-        "`/2対1` 1人対2人の勝負を募集する\n"
+        "`/2対1` 1人対2人の勝負。CPU2人を1人で相手にもできる\n"
         "`/戦績` 勝敗と過去の勝負を見る\n"
         "`/お酒リスト` お酒と酔い度、値段の一覧\n"
         "`/アップデート` 最近の更新内容\n"
