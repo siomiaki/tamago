@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import bot
 import game
 import storage
-from game import Dice, GameError, Match, Player
+from game import Dice, GameError, Match, Player, Trinity
 from narrator import Narrator
 
 
@@ -241,6 +241,109 @@ class TeamRuleTest(unittest.TestCase):
             self.assertIs(m.current, target)
 
 
+def three(seed=1, con=99, cheats=False, **kw):
+    ps = [Player(i, n, con, **kw) for i, n in ((1, "A"), (2, "B"), (3, "C"))]
+    return Trinity(tuple(ps), bot.SETTINGS, bot.DRINKS, cheats, random.Random(seed)), *ps
+
+
+class TrinityRuleTest(unittest.TestCase):
+    def test_order(self):
+        for seed in range(6):
+            m, *ps = three(seed)
+            leads = []
+            for n in range(1, 7):
+                self.assertEqual((m.round_no, len(m.glasses), len(set(m.labels))), (n, 4, 4))
+                names = [p.name for p in m.order]
+                self.assertIn("".join(names), ("ABC", "BCA", "CAB"))
+                leads.append(names[0])
+                for turn in range(3):
+                    self.assertEqual((m.turn, m.current.name), (turn, names[turn]))
+                    m.pick(m.free[-1])
+            self.assertEqual(set(leads[:3]), {"A", "B", "C"})
+            self.assertEqual(leads[:3], leads[3:])
+
+    def test_leaving(self):
+        for turn in range(3):
+            for how in ("drink", "penalty", "forfeit", "double"):
+                if how == "double" and turn:
+                    continue
+                m, *_ = three(turn, cheats=True)
+                for _ in range(turn):
+                    m.pick(m.free[0])
+                p, rest = m.current, m.waiting()
+                p.drunk = p.limit
+                if how == "penalty":
+                    with patch.object(Trinity, "detect_chance", return_value=100):
+                        m.cheat("dilute")
+                elif how == "forfeit":
+                    m.forfeit(p)
+                else:
+                    if how == "double":
+                        m.cheat("double")
+                    m.pick(m.free[0])
+                self.assertTrue(p.out)
+                self.assertIsNone(m.winner)
+                self.assertFalse(any(x is p for x in m.order))
+                if rest:        # 残りの人が、同じ巡を続ける
+                    self.assertEqual((m.round_no, len(m.glasses)), (1, 4))
+                    self.assertIs(m.current, rest[0])
+                    self.assertEqual(m.turn, turn + (how in ("drink", "double")))
+                    while m.round_no == 1:
+                        m.pick(m.free[0])
+                self.assertEqual((m.round_no, m.turn, len(m.order), len(m.glasses)), (2, 0, 2, 3))
+                first = m.current
+                m.pick(0), m.pick(1)
+                self.assertIsNot(m.current, first)      # 一騎打ちでも先攻は1巡ごとに交代
+                last = m.current
+                m.forfeit(m.waiting()[0])
+                self.assertIs(m.winner, last)
+                self.assertEqual(sum(map(m.won, m.players)), 1)
+
+    def test_forfeit_out_of_turn(self):
+        m, *_ = three()
+        cur, second, third = m.order
+        m.forfeit(second)
+        self.assertEqual((m.current, m.turn), (cur, 0))
+        m.pick(0)
+        self.assertIs(m.current, third)
+
+    def test_cheats(self):
+        m, *_ = three(cheats=True)
+        p, q, r = m.order
+        q.int_, r.int_ = 5, 18
+        self.assertIs(m.watcher(p, "dilute"), r)        # いちばん勘の鋭い人が見張る
+        self.assertIs(m.watcher(p, "pour", q), q)
+        self.assertLess(m.detect_chance(p, q), m.detect_chance(p))
+        with self.assertRaises(GameError):
+            m.cheat("pour", target=p)
+        self.assertEqual(p.cheats_left, 3)
+        with patch.object(Trinity, "detect_chance", return_value=0):
+            m.cheat("pour", target=r)
+        res = m.pick(0)
+        self.assertEqual((res.target, r.spiked, q.spiked, p.drunk), (r, res.rolled, 0, 0))
+        m.pick(1)
+        self.assertEqual(m.pick(2).spiked, res.rolled)
+        # ねらった相手が先に降参したら、残った相手に入る
+        p = m.current
+        a, b = m.waiting()
+        with patch.object(Trinity, "detect_chance", return_value=0):
+            m.cheat("pour", target=a)
+        m.forfeit(a)
+        self.assertIs(m.pick(0).target, b)
+
+    def test_double(self):
+        m, *_ = three(cheats=True)
+        p, q, r = m.order
+        m.cheat("double")
+        m.pick(0), m.pick(1)
+        self.assertEqual((m.current, len(m.free)), (q, 2))
+        self.assertFalse(m.can_cheat("double"))
+        m.pick(2)
+        self.assertEqual((m.current, m.free), (r, [3]))
+        m.pick(3)
+        self.assertEqual(m.round_no, 2)
+
+
 class Screen:
     """Discord の代わりに、送られた画面と押せるボタンを覚える。"""
 
@@ -394,6 +497,87 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
                 await view.join(late, "pair", Player(4, "P4", 10))
                 late.response.edit_message.assert_not_awaited()
                 start.assert_awaited_once()
+
+    async def play_trinity(self, seed, cpus, cheats, con=10):
+        rng, s = random.Random(seed), Screen()
+        ps = [Player(1, "A\\_", con, 13, 10), Player(2, "B", con, 13, 10), Player(3, "C", con, 13, 10)]
+        for n in range(cpus):
+            ps[2 - n] = game.make_cpu(-n or 9, rng, f"CPU{n}", con)
+        t = bot.Table(Trinity(tuple(ps), bot.SETTINGS, bot.DRINKS, cheats, rng))
+        m, reveals, original = t.match, [], t.reveal
+
+        async def spy(glasses, *a, **kw):
+            reveals.append(len(glasses))
+            await original(glasses, *a, **kw)
+        t.reveal = spy
+        await t.advance(s.itx(1), 0)
+        for _ in range(400):
+            if m.winner:
+                break
+            self.assertFalse(m.current.is_cpu or m.current.out)
+            self.assertIn(f"{m.turn + 1}番手：**{m.current.name}** の番", s.embed.description)
+            self.assertEqual(sum(c.label[0] in "①②③④" and "見抜く" not in c.label for c in s.view.children), len(m.glasses))
+            pours = [c.label for c in s.view.children if c.label.endswith("に盛る")]
+            if m.can_cheat("pour"):
+                self.assertEqual(len(pours), len(m.alive) - 1)
+                self.assertFalse(any("\\" in x for x in pours))
+            c = rng.choice([c for c in s.view.children if not c.disabled])
+            uid = rng.choice([p.uid for p in m.players if not p.is_cpu]) if c.label == "降参" else m.current.uid
+            await c.callback(s.itx(uid))
+        self.assertIsNone(s.view)
+        self.assertEqual(s.embed.title, "🏆 決着")
+        self.assertLess(len(s.embed.description), 3900)
+        self.assertEqual((s.sent, len(reveals)), (m.round_no, m.round_no))     # どの巡も1回ずつ種明かしする
+        self.assertEqual(sum(p.out for p in ps), 2)
+        self.assertIn(f"**{m.winner.name} の勝ち", s.embed.description)
+        for p in ps:
+            self.assertEqual(p.drunk, sum(r.gained for r in t.drinks if r.player is p)
+                             + sum(r.penalty for r in t.cheats if r.player is p))
+        return m
+
+    async def test_trinity_games(self):
+        for seed in range(50):
+            for cpus in range(3):
+                for cheats in (False, True):
+                    with self.subTest(seed=seed, cpus=cpus, cheats=cheats):
+                        await self.play_trinity(seed, cpus, cheats)
+
+    async def test_trinity_records(self):
+        wins = {1: 0, 2: 0, 3: 0}
+        for i in range(8):
+            wins[(await self.play_trinity(i, 0, True)).winner.uid] += 1
+        records = storage.load(bot.RECORDS_FILE)
+        for uid, n in wins.items():
+            self.assertEqual(records[str(uid)]["trinity"], [n, 8 - n])
+            self.assertEqual(set(records[str(uid)]) & {"pvp", "cpu", "team"}, set())
+        self.assertEqual(records["2"]["recent"][0]["foe"], "A\\_・C")
+        self.assertIn("トリニティ", str(bot.record_embed("A", records["1"]).to_dict()))
+
+    async def test_trinity_lobby(self):
+        def itx(i):
+            return NS(user=NS(id=i, display_name=f"U{i}"), response=AsyncMock(), edit_original_response=AsyncMock())
+        for cpus in range(3):
+            with patch.object(bot.Bot, "user", NS(id=9)), patch("bot.load_sheets", return_value={}), \
+                    patch("bot.start_match", AsyncMock()) as start:
+                i = itx(1)
+                await bot.trinity.callback(i, cpus, False, "店長", 12)
+                await i.response.send_modal.await_args.args[0].done(i, Player(1, "P1", 10))
+                if cpus < 2:
+                    view = i.response.send_message.await_args.kwargs["view"]
+                    await view.join(itx(1), "", Player(1, "P1", 10))        # 二重には座れない
+                    self.assertEqual(len(view.seats), 1 + cpus)
+                    await view.join(itx(2), "", Player(2, "P2", 10))
+                    if not cpus:
+                        start.assert_not_awaited()
+                        await view.leave(itx(2))
+                        self.assertFalse(view.joined(2))
+                        await view.join(itx(3), "", Player(3, "P3", 10))
+                        await view.join(itx(2), "", Player(2, "P2", 10))
+                start.assert_awaited_once()
+                players = start.await_args.args[1:]
+                self.assertEqual(len({p.uid for p in players}), 3)
+                self.assertEqual([p.con for p in players if p.is_cpu], [12] * cpus)
+                self.assertEqual(start.await_args.kwargs, {"cheats": False, "rule": Trinity})
 
     async def test_cpu_duo(self):
         """CPU2人との勝負は、入力するとすぐ始まり、最後まで進む。"""
@@ -696,7 +880,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_commands_are_valid(self):
         names = {c.name for c in bot.bot.tree.get_commands()}
-        self.assertEqual(names, {"飲み比べ", "cpu戦", "2対1", "戦績", "お酒リスト", "help", "アップデート"})
+        self.assertEqual(names, {"飲み比べ", "cpu戦", "2対1", "トリニティ", "戦績", "お酒リスト", "help", "アップデート"})
         for c in bot.bot.tree.get_commands():
             c.to_dict(bot.bot.tree)
 

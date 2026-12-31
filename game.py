@@ -81,8 +81,8 @@ def load_data(path: Path = DATA_FILE) -> tuple[Settings, list[Drink]]:
         if key in opts:
             opts[key] = Dice.parse(opts[key])
     aliases = tuple(dict.fromkeys(str(a) for a in raw["aliases"]))
-    if len(aliases) < 6:
-        raise ValueError("aliases は6つ以上必要です")
+    if len(aliases) < 8:
+        raise ValueError("aliases は8つ以上必要です")
     for key in ("final_lines", "master_lines", "updates"):
         if raw.get(key):
             opts[key] = tuple(raw[key])
@@ -129,6 +129,7 @@ class Player:
     diluted: bool = False   # 次の1杯を薄めてある
     pouring: bool = False   # 次の1杯を飲まずに、相手のグラスへ入れる
     spiked: int = 0         # 相手に入れられ、次の1杯に足される酔い
+    aim: "Player | None" = field(default=None, repr=False, compare=False)   # トリニティで盛る相手
 
     @property
     def limit(self) -> int:
@@ -156,6 +157,7 @@ class DrinkResult:
     diluted: bool
     poured: bool    # 飲まずに相手のグラスへ入れた
     gained: int     # 実際に増えた酔い
+    target: Player | None = None    # 盛った相手
 
 
 @dataclass(frozen=True)
@@ -187,12 +189,13 @@ class Match:
     known: dict[int, set[int]] = field(default_factory=dict)    # uid -> 見抜いたグラス
     double: bool = False            # 先攻が「2杯飲む」を使った巡
     winner: Player | None = None    # 2人側が勝ったときは、そのうちの1人
+    loser: Player | None = None     # 最後に抜けた人
     up: list[int] = field(default_factory=lambda: [0, 0])   # 各側で、次に飲む人の番号
 
     def __post_init__(self):
         for p in self.players:
             p.cheats_left = self.settings.cheat_count if self.cheats else 0
-        self.first = self.rng.randrange(2)
+        self.first = self.rng.randrange(len(self.sides))
         self._deal()
 
     @property
@@ -200,7 +203,7 @@ class Match:
         return self._active((self.first + self.turn) % 2)
 
     @property
-    def sides(self) -> tuple[tuple[Player, ...], tuple[Player, ...]]:
+    def sides(self) -> tuple[tuple[Player, ...], ...]:
         return self.players[:1], self.players[1:]
 
     def side(self, player: Player) -> int:
@@ -212,6 +215,31 @@ class Match:
     def opponent(self, player: Player) -> Player:
         """相手側で、次に飲む人。"""
         return self._active(1 - self.side(player))
+
+    def mark(self, player: Player) -> Player:
+        """CPU がねらう相手。"""
+        return self.opponent(player)
+
+    def watcher(self, player: Player, kind: str, target: Player | None = None) -> Player:
+        """player のイカサマを看破しようとする人。"""
+        return self.opponent(player)
+
+    def pour_to(self, player: Player) -> Player:
+        """盛ったお酒が入る相手。"""
+        return self.opponent(player)
+
+    def waiting(self) -> list[Player]:
+        """この巡で、いまの番の人のあとに飲む人。"""
+        return [self.opponent(self.current)]
+
+    def rivals(self, player: Player) -> list[Player]:
+        """敵の全員。つぶれた人も含む。"""
+        return [p for i, side in enumerate(self.sides) if i != self.side(player) for p in side]
+
+    @property
+    def free(self) -> list[int]:
+        """まだ取られていないグラスの番号。"""
+        return [i for i in range(len(self.glasses)) if i not in self.taken]
 
     def won(self, player: Player) -> bool:
         return self.winner is not None and self.side(player) == self.side(self.winner)
@@ -227,22 +255,23 @@ class Match:
 
     def _drop(self, player: Player):
         """つぶれた、または降参した人を外す。その側が全滅したら決着。"""
+        self.loser = player
         side = self.side(player)
         if all(p.out for p in self.sides[side]):
             self.winner = self.opponent(player)
         elif self._active(side) is player:
             self._rotate(side)
 
-    def _deal(self):
+    def _deal(self, count: int = 3):
         self.round_no += 1
         self.turn = 0
         self.taken, self.poured, self.known, self.double = {}, set(), {}, False
-        self.glasses = self.rng.sample([d for d in self.drinks if not d.rare], 3)
+        self.glasses = self.rng.sample([d for d in self.drinks if not d.rare], count)
         rares = [d for d in self.drinks if d.rare]
         if rares and self.rng.random() * 100 < self.settings.rare_percent:
-            self.glasses[self.rng.randrange(3)] = self.rng.choice(rares)
+            self.glasses[self.rng.randrange(count)] = self.rng.choice(rares)
         # 前の巡と同じ名前は続けて出さない
-        self.labels = self.rng.sample([a for a in self.settings.aliases if a not in self.labels], 3)
+        self.labels = self.rng.sample([a for a in self.settings.aliases if a not in self.labels], count)
 
     def _check_open(self):
         if self.winner:
@@ -256,7 +285,7 @@ class Match:
     def pick(self, index: int) -> DrinkResult:
         """いまの番の人がグラスを選んで飲む。勝負が続くなら番が進む。"""
         self._check_open()
-        if index not in range(3) or index in self.taken:
+        if index not in self.free:
             raise GameError("そのグラスは選べません")
         p, drink = self.current, self.glasses[index]
         self.taken[index] = p
@@ -264,13 +293,19 @@ class Match:
         spiked, diluted, poured = p.spiked, p.diluted, p.pouring
         p.spiked, p.diluted, p.pouring = 0, False, False
         gained = rolled + spiked
-        if poured:
-            self.opponent(p).spiked += gained
+        target = self.pour_to(p) if poured else None
+        if target:
+            target.spiked += gained
             self.poured.add(index)
             gained = 0
         elif diluted:
             gained = -(-gained * self.settings.dilute_percent // 100)   # 切り上げ
         self._add(p, gained)
+        self._advance(p)
+        return DrinkResult(p, drink, rolled, spiked, diluted, poured, gained, target)
+
+    def _advance(self, p: Player):
+        """p が1杯飲んだあと、番を進める。"""
         # 2杯飲む途中でつぶれたら、残りは相方が引き継ぐ
         if not self.winner and not (self.double and len(self.taken) == 1):
             if not p.out:       # つぶれたときは、もう相方に替わっている
@@ -282,11 +317,10 @@ class Match:
                 if self.round_no % 2 == 0 or not any(sum(not p.out for p in s) > 1 for s in self.sides):
                     self.first = 1 - self.first
                 self._deal()
-        return DrinkResult(p, drink, rolled, spiked, diluted, poured, gained)
 
-    def detect_chance(self, player: Player) -> int:
-        """player のイカサマが相手に看破される確率。"""
-        diff = self.opponent(player).int_ - player.dex
+    def detect_chance(self, player: Player, rival: Player | None = None) -> int:
+        """player のイカサマが rival（省略すると相手）に看破される確率。"""
+        diff = (rival or self.opponent(player)).int_ - player.dex
         return max(5, min(95, 50 + diff * 5 - self.settings.cheat_bonus))
 
     def appraise_chance(self, player: Player) -> int:
@@ -305,7 +339,7 @@ class Match:
             return not (p.diluted or p.pouring)     # 1杯に仕込めるのはどちらか1つ
         return kind == "appraise"
 
-    def cheat(self, kind: str, index: int | None = None) -> CheatResult:
+    def cheat(self, kind: str, index: int | None = None, target: Player | None = None) -> CheatResult:
         """イカサマを使う。飲むまでは同じ番のまま続けて使える。
 
         appraise  グラスを1つ見抜く。INT x 5。失敗しても罰なし
@@ -316,9 +350,10 @@ class Match:
         self._check_open()
         if not self.can_cheat(kind):
             raise GameError("いまそのイカサマは使えません")
-        if kind == "appraise" and (index not in range(3) or index in self.taken):
+        if kind == "appraise" and index not in self.free:
             raise GameError("そのグラスは見抜けません")
         p = self.current
+        rival = self.watcher(p, kind, target)
         if kind == "double":
             self.double = True
             return CheatResult(p, kind, 100, 0, True)
@@ -329,7 +364,7 @@ class Match:
             if roll <= chance:
                 self.known.setdefault(p.uid, set()).add(index)
             return CheatResult(p, kind, chance, roll, roll <= chance, index=index)
-        chance = self.detect_chance(p)
+        chance = self.detect_chance(p, rival)
         if roll <= chance:
             penalty = self.settings.penalty_dice.roll(self.rng)
             self._add(p, penalty)
@@ -337,7 +372,7 @@ class Match:
         if kind == "dilute":
             p.diluted = True
         else:
-            p.pouring = True
+            p.pouring, p.aim = True, rival
         return CheatResult(p, kind, chance, roll, True)
 
     def forfeit(self, player: Player):
@@ -348,7 +383,7 @@ class Match:
     # --- CPU ---
     def cpu_pick(self) -> int:
         """見えている中でいちばん弱い酒を選ぶ。見抜いた酒が平均より強ければ避ける。"""
-        free = [i for i in range(3) if i not in self.taken]
+        free = self.free
         known = set(free) if self.settings.show_strength else self.known.get(self.current.uid, set())
         common = [d for d in self.drinks if not d.rare]
         usual = sum(d.strength.average for d in common) / len(common)
@@ -357,14 +392,95 @@ class Match:
         return self.rng.choice([i for i in free if guess[i] == best])
 
     def cpu_cheat(self) -> tuple[str, int | None] | None:
-        p, rival = self.current, self.opponent(self.current)
+        p, rival = self.current, self.mark(self.current)
         if self.can_cheat("double") and rival.ratio >= 0.75 and p.ratio < 0.5:
             return "double", None
         if self.can_cheat("dilute") and self.detect_chance(p) <= 50 and self.rng.random() < 0.3:
             return self.rng.choice(("dilute", "pour")), None
         if self.can_cheat("appraise") and not self.settings.show_strength and self.rng.random() < 0.2:
-            return "appraise", self.rng.choice([i for i in range(3) if i not in self.taken])
+            return "appraise", self.rng.choice(self.free)
         return None
+
+
+@dataclass
+class Trinity(Match):
+    """1対1対1の勝負。グラスは「残っている人数+1」個で、最後まで残った1人が勝つ。"""
+    order: list[Player] = field(default_factory=list)   # この巡で、これから飲む人（先頭がいまの番）
+
+    @property
+    def current(self) -> Player:
+        return self.order[0]
+
+    @property
+    def sides(self) -> tuple[tuple[Player, ...], ...]:
+        return tuple((p,) for p in self.players)
+
+    @property
+    def alive(self) -> list[Player]:
+        return [p for p in self.players if not p.out]
+
+    def side(self, player: Player) -> int:
+        return next(i for i, p in enumerate(self.players) if p is player)
+
+    def _foes(self, player: Player) -> list[Player]:
+        return [p for p in self.alive if p is not player]
+
+    def opponent(self, player: Player) -> Player:
+        """いちばん勘の鋭い（INTの高い）相手。"""
+        return max(self._foes(player), key=lambda p: p.int_)
+
+    def mark(self, player: Player) -> Player:
+        """限界にいちばん近い相手。並んでいたらランダム。"""
+        foes = self._foes(player)
+        top = max(p.ratio for p in foes)
+        return self.rng.choice([p for p in foes if p.ratio == top])
+
+    def watcher(self, player: Player, kind: str, target: Player | None = None) -> Player:
+        """盛るときはねらった相手、それ以外はいちばん勘の鋭い相手。"""
+        if kind != "pour":
+            return self.opponent(player)
+        if target is None:
+            return self.mark(player)
+        if target is player or target.out:
+            raise GameError("その相手には盛れません")
+        return target
+
+    def pour_to(self, player: Player) -> Player:
+        """ねらった相手。飲む前に降参していたら、ほかの相手。"""
+        return player.aim if player.aim and not player.aim.out else self.mark(player)
+
+    def waiting(self) -> list[Player]:
+        return self.order[1:]
+
+    def _deal(self):
+        """先攻の席から順に並べる。先攻は1巡ごとに、次に残っている人へ移る。"""
+        n = len(self.players)
+        if self.round_no:
+            self.first += 1
+        while self.players[self.first % n].out:
+            self.first += 1
+        self.first %= n
+        self.order = [p for p in self.players[self.first:] + self.players[:self.first] if not p.out]
+        super()._deal(len(self.order) + 1)
+
+    def _drop(self, player: Player):
+        self.loser = player
+        if len(self.alive) == 1:
+            self.winner = self.alive[0]
+            return
+        if self.current is player and any(p is player for p in self.taken.values()):
+            self.turn += 1      # 飲んでつぶれた。飲む前に抜けたときは、次の人がその番を引き継ぐ
+        self.order = [p for p in self.order if p is not player]
+        if not self.order:
+            self._deal()
+
+    def _advance(self, p: Player):
+        if self.winner or p.out or (self.double and len(self.taken) == 1):
+            return      # つぶれたときは _drop が番を進めてある
+        self.order.pop(0)
+        self.turn += 1
+        if not self.order:
+            self._deal()
 
 
 def make_cpu(uid: int, rng: random.Random, name: str | None = None, con: int | None = None,
